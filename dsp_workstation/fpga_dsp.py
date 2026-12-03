@@ -3,15 +3,15 @@ from struct import Struct
 
 import numpy as np
 from scipy.fft import irfft, next_fast_len, rfft
-from .serial_board import acquire_board, default_port, release_board
+from .serial_board import DSP_MAGIC, acquire_board, default_port, release_board
 
 
 HEADER = Struct('!4sIHH')
-MAGIC = b'DSP2'
 GAIN, COMPLEX_PRODUCT = 0, 1
 Q = 2 ** 28
-GAIN_POINTS = 350
-COMPLEX_POINTS = 88
+# Shorter UART bursts avoid repeated exchanges at the CH340's highest rate.
+GAIN_POINTS = 240
+COMPLEX_POINTS = 44
 
 
 def fixed(samples, scale):
@@ -30,7 +30,7 @@ class FpgaDsp:
         self.board = acquire_board(port or default_port())
 
     def _request(self, command, count, words, outputs):
-        header = HEADER.pack(MAGIC, randbits(32), command, count)
+        header = HEADER.pack(DSP_MAGIC, randbits(32), command, count)
         reply = self.board.calculate(header, words.tobytes(), outputs, self.stop)
         return np.frombuffer(reply, dtype='<i4')
 

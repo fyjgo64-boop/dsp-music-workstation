@@ -6,9 +6,14 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 from time import monotonic
 
+from .matlab_launcher import DesktopMatlabProcess
 from .scope_ssh import MatlabScope
+
+
+_dll_search_lock = Lock()
 
 
 def matlab_literal(path):
@@ -58,6 +63,42 @@ def log_tail(path):
         return ''
 
 
+def start_matlab(command, job):
+    launcher = os.environ.get('DSP_MATLAB_DESKTOP_JOBS')
+    if launcher and os.name == 'nt':
+        return DesktopMatlabProcess(launcher, command, job)
+    options = dict(cwd=job, stdin=subprocess.DEVNULL, stderr=subprocess.STDOUT,
+                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    with (job / 'launcher.log').open('wb') as output:
+        bundle = getattr(sys, '_MEIPASS', None)
+        if os.name != 'nt' or not bundle:
+            return subprocess.Popen(command, stdout=output, **options)
+
+        import ctypes
+        bundle_dir = Path(bundle).resolve()
+        env = os.environ.copy()
+        for name in ('PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QML_IMPORT_PATH'):
+            entries = env.get(name, '').split(os.pathsep)
+            kept = [entry for entry in entries if entry and
+                    not Path(os.path.abspath(entry.strip('"'))).is_relative_to(bundle_dir)]
+            if kept:
+                env[name] = os.pathsep.join(kept)
+            else:
+                env.pop(name, None)
+        set_dll_directory = ctypes.windll.kernel32.SetDllDirectoryW
+        # MATLAB must inherit the system DLL search path from the Windows launcher.
+        with _dll_search_lock:
+            set_dll_directory(None)
+            try:
+                return subprocess.Popen(command, stdout=output, env=env, **options)
+            finally:
+                set_dll_directory(str(bundle_dir))
+
+
+def matlab_details(job):
+    return log_tail(job / 'matlab.log') or log_tail(job / 'launcher.log')
+
+
 @dataclass(frozen=True)
 class LocalMatlab:
     executable: Path
@@ -78,15 +119,15 @@ class LocalMatlab:
             source, result = job / 'input.mat', job / 'output.mat'
             source.write_bytes(request)
             command = self.command('run_fir_job', (matlab_literal(source), matlab_literal(result)), job)
-            try:
-                completed = subprocess.run(command, cwd=job, stdin=subprocess.DEVNULL, timeout=timeout,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-            except subprocess.TimeoutExpired as error:
-                raise RuntimeError('本机 MATLAB FIR 计算超时') from error
-            if completed.returncode or not result.is_file():
-                details = log_tail(job / 'matlab.log')
-                raise RuntimeError(f'本机 MATLAB FIR 退出码 {completed.returncode}。{details}')
+            with start_matlab(command, job) as process:
+                try:
+                    code = process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired as error:
+                    process.kill()
+                    process.wait()
+                    raise RuntimeError('本机 MATLAB FIR 计算超时') from error
+            if code or not result.is_file():
+                raise RuntimeError(f'本机 MATLAB FIR 退出码 {code}。{matlab_details(job)}')
             return result.read_bytes()
 
 
@@ -103,9 +144,7 @@ class LocalMatlabStream(MatlabScope):
         ready = job / 'ready'
         try:
             command = self.endpoint.command('run_scope_stream', ('0', matlab_literal(ready)), job)
-            self.process = subprocess.Popen(command, cwd=job, stdin=subprocess.DEVNULL,
-                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            self.process = start_matlab(command, job)
             deadline = monotonic() + 80
             while not self.stop.is_set() and monotonic() < deadline and self.process.poll() is None:
                 if ready.is_file():
@@ -117,7 +156,9 @@ class LocalMatlabStream(MatlabScope):
                         break
                 self.stop.wait(.08)
             if self.socket is None:
-                raise RuntimeError(f'本机 MATLAB 未就绪。{log_tail(job / "matlab.log")}')
+                code = self.process.poll()
+                detail = '等待超时' if code is None else f'退出码 {code}'
+                raise RuntimeError(f'本机 MATLAB 未就绪（{detail}）。{matlab_details(job)}')
             return self
         except BaseException:
             self.__exit__(None, None, None)

@@ -12,6 +12,7 @@ TRACE = b'\x53\xa9'
 TRACE_SIZE = 523
 DSP_REQUEST = b'\xa9\x58'
 DSP_RESPONSE = b'\x58\xa9'
+DSP_MAGIC = b'DSP2'
 
 
 def default_port():
@@ -50,7 +51,7 @@ class BoardSerial:
                         size, body = TRACE_SIZE, 2
                     elif len(buffer) >= 4:
                         size, body = int.from_bytes(buffer[2:4], 'little') + 4, 4
-                        if not 18 <= size <= 1426:
+                        if not 18 <= size <= 1426 or (len(buffer) >= 8 and buffer[4:8] != DSP_MAGIC):
                             del buffer[0]
                             continue
                     else:
@@ -98,13 +99,13 @@ class BoardSerial:
         framed = DSP_REQUEST + (len(body) + 2).to_bytes(2, 'little')
         framed += body + crc_hqx(body, 0xffff).to_bytes(2, 'little')
         with self.dsp_lock:
-            for _ in range(3):
+            for _ in range(6):
                 if stop.is_set():
                     raise RuntimeError('FPGA 计算会话已结束')
                 with self.changed:
                     self.reply = None
                 self.send(framed)
-                deadline = monotonic() + .15
+                deadline = monotonic() + .09
                 with self.changed:
                     while not stop.is_set():
                         if self.error:

@@ -36,6 +36,9 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $releaseRoot = Join-Path $dist 'DSPWorkstation'
     Copy-Item -LiteralPath (Join-Path $projectRoot 'README.md') -Destination $releaseRoot
+    foreach ($launcher in 'Start-DSPWorkstation.cmd', 'Start-DSPWorkstation.ps1') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $launcher) -Destination $releaseRoot
+    }
     $matlabDestination = Join-Path $releaseRoot 'matlab'
     [void][IO.Directory]::CreateDirectory($matlabDestination)
     foreach ($name in 'run_fir_job.m', 'run_scope_stream.m') {

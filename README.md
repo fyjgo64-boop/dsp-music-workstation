@@ -87,4 +87,4 @@ FPGA 音频与仪器共用 J2 USB 串口。此版本使用 2,000,000 baud，PC �
 .\scripts\build_windows.ps1
 ```
 
-发布产物在 `dist/DSPWorkstation`。解压发布包后打开 `DSPWorkstation.exe`，保持同目录的 `_internal` 和 `matlab` 文件夹完整。使用 `-IncludeCuda` 生成带 CUDA 后端的版本。换电脑后按需要选择本机 MATLAB，或把 ACG720 的 J2 USB 串口接到该电脑并选择 FPGA。
+发布产物在 `dist/DSPWorkstation`。解压发布包后打开 `Start-DSPWorkstation.cmd`，保持同目录的 `_internal` 和 `matlab` 文件夹完整。启动入口会在这台电脑上为工作站启动本机 MATLAB。使用 `-IncludeCuda` 生成带 CUDA 后端的版本。换电脑后可选择本机 MATLAB，或把 ACG720 的 J2 USB 串口接到该电脑并选择 FPGA。
