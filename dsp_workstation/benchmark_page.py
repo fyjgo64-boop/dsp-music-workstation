@@ -1,0 +1,273 @@
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget,
+)
+
+from .backends import benchmark_case, load_matlab_file, matlab_request, native_status, run_benchmark
+from .dsp import preview_waveform
+from .matlab_ssh import MatlabEndpoint
+from .ui import CYAN, MUTED, JobRunner, chart, curve, decimal, integer, page_layout, status_label
+
+
+BACKENDS = (("SciPy", "scipy"), ("C++", "cpp"), ("MATLAB · SSH", "matlab"), ("CUDA", "cuda"))
+
+
+class EndpointDialog(QDialog):
+    def __init__(self, endpoint, parent):
+        super().__init__(parent)
+        self.setWindowTitle("远端 MATLAB 连接")
+        self.setMinimumWidth(670)
+        self.endpoint = None
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        layout.addLayout(form)
+        self.host = QLineEdit(endpoint.host if endpoint else "")
+        self.host.setPlaceholderText("用户@主机名，或 SSH 别名")
+        self.port = integer(1, 65535, endpoint.port if endpoint else 22)
+        self.project = QLineEdit(endpoint.project_dir if endpoint else "")
+        self.project.setPlaceholderText(r"D:\Projects\dsp-workstation")
+        self.identity = QLineEdit(endpoint.identity_file if endpoint else "")
+        self.known_hosts = QLineEdit(endpoint.known_hosts_file if endpoint else "")
+        self.alias = QLineEdit(endpoint.host_key_alias if endpoint else "")
+        self.executable = QLineEdit(endpoint.matlab_executable if endpoint else "matlab.exe")
+        form.addRow("SSH 登录地址", self.host)
+        form.addRow("端口", self.port)
+        form.addRow("远端项目目录", self.project)
+        form.addRow("本机私钥路径", self._browse_row(self.identity, "选择 SSH 私钥"))
+        form.addRow("主机密钥记录", self._browse_row(self.known_hosts, "选择主机密钥记录"))
+        form.addRow("主机密钥别名", self.alias)
+        form.addRow("远端 MATLAB", self.executable)
+        self.error = status_label("私钥与主机密钥记录留空时使用 OpenSSH 的本机配置。")
+        layout.addWidget(self.error)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save |
+                                   QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Save).setText("保存")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
+        buttons.accepted.connect(self._save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _browse_row(self, field, title):
+        row = QHBoxLayout()
+        row.addWidget(field)
+        choose = QPushButton("浏览")
+        choose.clicked.connect(lambda: self._choose_file(field, title))
+        row.addWidget(choose)
+        return row
+
+    def _choose_file(self, field, title):
+        path, _ = QFileDialog.getOpenFileName(self, title, field.text())
+        if path:
+            field.setText(path)
+
+    def _save(self):
+        try:
+            self.endpoint = MatlabEndpoint(
+                host=self.host.text().strip(), port=self.port.value(),
+                project_dir=self.project.text().strip(), identity_file=self.identity.text().strip(),
+                known_hosts_file=self.known_hosts.text().strip(), host_key_alias=self.alias.text().strip(),
+                matlab_executable=self.executable.text().strip(),
+            )
+        except ValueError as error:
+            self.error.setText(str(error))
+        else:
+            self.accept()
+
+
+@dataclass(frozen=True)
+class Comparison:
+    key: str
+    sample_rate: int
+    shape: tuple[int, int]
+    reference: np.ndarray
+    result: object
+
+
+class BenchmarkPage(QWidget):
+    def __init__(self, config_path):
+        super().__init__()
+        self.config_path = Path(config_path)
+        self.endpoint = None
+        self.jobs = JobRunner(self)
+        self.jobs.succeeded.connect(self._completed)
+        self.jobs.failed.connect(self._failed)
+        self.jobs.busy_changed.connect(self._controls_enabled)
+        layout = page_layout(self, "多后端性能对比", "以同一组双精度双声道 FIR 输入核对结果，再比较计时。")
+
+        controls = QHBoxLayout()
+        layout.addLayout(controls)
+        self.backends = QComboBox()
+        for name, key in BACKENDS:
+            self.backends.addItem(name, key)
+        self.backends.setCurrentIndex(1)
+        self.seconds = decimal(0.1, 10, 10, step=0.5, suffix=" s")
+        self.order = integer(2, 4096, 1024, step=2)
+        self.repeats = integer(1, 12, 3)
+        for label, widget in (("后端", self.backends), ("信号时长", self.seconds),
+                              ("FIR 阶数", self.order), ("重复", self.repeats)):
+            controls.addWidget(QLabel(label))
+            controls.addWidget(widget)
+        controls.addStretch()
+        self.run_button = QPushButton("运行对比")
+        self.run_button.setObjectName("action")
+        self.run_button.clicked.connect(self._run)
+        controls.addWidget(self.run_button)
+
+        remote = QHBoxLayout()
+        layout.addLayout(remote)
+        self.config_button = QPushButton("MATLAB 连接设置")
+        self.config_button.clicked.connect(self._configure)
+        self.export_button = QPushButton("导出 MAT 请求")
+        self.export_button.clicked.connect(self._export)
+        self.import_button = QPushButton("导入 MAT 结果")
+        self.import_button.clicked.connect(self._import)
+        for button in (self.config_button, self.export_button, self.import_button):
+            remote.addWidget(button)
+        self.connection = status_label()
+        remote.addWidget(self.connection, stretch=1)
+
+        self.table = QTableWidget(len(BACKENDS), 6)
+        self.table.setHorizontalHeaderLabels(("后端", "设备 / 算法", "计算中位数 ms",
+                                              "总耗时 ms", "峰值误差", "核对"))
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.horizontalHeader().setMinimumSectionSize(105)
+        for column in (0, 2, 3, 4, 5):
+            self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.verticalHeader().hide()
+        self.table.setAlternatingRowColors(True)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.table.setMinimumHeight(158)
+        self.table.setMaximumHeight(190)
+        layout.addWidget(self.table)
+        self._reset_results()
+
+        plot = chart("通道 1 · FIR 输出对照", "时间", "s", "振幅", legend=True)
+        self.reference_line = curve(plot, MUTED, "SciPy 参考", dashed=True)
+        self.result_line = curve(plot, CYAN, "所选后端")
+        layout.addWidget(plot, stretch=1)
+        self.status = status_label()
+        self.status.setText("C++ 扩展已加载。" if native_status() else "C++ 扩展需先构建。")
+        layout.addWidget(self.status)
+        for field in (self.seconds, self.order, self.repeats):
+            field.valueChanged.connect(self._reset_results)
+        self._load_configuration()
+
+    def _load_configuration(self):
+        if self.config_path.is_file():
+            try:
+                self.endpoint = MatlabEndpoint.read(self.config_path)
+            except (ValueError, TypeError, OSError) as error:
+                self.connection.setText(f"MATLAB 配置读取失败。{error}")
+                return
+        self._connection_label()
+
+    def _connection_label(self):
+        self.connection.setText(f"SSH 已配置 · {self.endpoint.host}:{self.endpoint.port}"
+                                if self.endpoint else "MATLAB 支持 SSH 运行或 MAT 文件交接。")
+
+    def _configure(self):
+        dialog = EndpointDialog(self.endpoint, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            dialog.endpoint.write(self.config_path)
+        except OSError as error:
+            self.status.setText(f"MATLAB 配置保存失败。{error}")
+            return
+        self.endpoint = dialog.endpoint
+        self._connection_label()
+
+    def _reset_results(self, *_):
+        for row, (name, _) in enumerate(BACKENDS):
+            for column, value in enumerate((name, "—", "—", "—", "—", "待运行")):
+                self.table.setItem(row, column, QTableWidgetItem(value))
+        if hasattr(self, "reference_line"):
+            self.reference_line.setData([], [])
+            self.result_line.setData([], [])
+
+    def _case_settings(self):
+        if self.order.value() % 2:
+            self.status.setText("请设置偶数阶 FIR。")
+            return None
+        return self.seconds.value(), self.order.value()
+
+    def _run(self):
+        settings = self._case_settings()
+        if settings is None:
+            return
+        key, count, endpoint = self.backends.currentData(), self.repeats.value(), self.endpoint
+        if key == "matlab" and endpoint is None:
+            self.status.setText("请先配置远端 MATLAB，或用 MAT 文件交接。")
+            return
+
+        def compare():
+            case = benchmark_case(*settings)
+            result = run_benchmark(case, key, count, endpoint=endpoint)
+            return Comparison(key, case.fs, case.x.shape, case.reference, result)
+
+        self.status.setText(f"正在运行 {self.backends.currentText()}，共 {count} 次…")
+        self.jobs.start(compare)
+
+    def _export(self):
+        settings = self._case_settings()
+        if settings is None:
+            return
+        filename, _ = QFileDialog.getSaveFileName(
+            self, "导出同一组 FIR 测试输入", "fir-request.mat", "MAT 文件 (*.mat)"
+        )
+        if filename:
+            try:
+                Path(filename).write_bytes(matlab_request(benchmark_case(*settings), self.repeats.value()))
+            except (OSError, ValueError) as error:
+                self._failed(str(error))
+            else:
+                self.status.setText(f"已导出 {filename}")
+
+    def _import(self):
+        settings = self._case_settings()
+        if settings is None:
+            return
+        filename, _ = QFileDialog.getOpenFileName(self, "导入匹配当前参数的 MATLAB 结果", "", "MAT 文件 (*.mat)")
+        if filename:
+            def compare():
+                case = benchmark_case(*settings)
+                return Comparison("matlab", case.fs, case.x.shape, case.reference,
+                                  load_matlab_file(filename, case))
+
+            self.status.setText("正在检查 MAT 结果与请求编号…")
+            self.jobs.start(compare)
+
+    def _controls_enabled(self, busy):
+        for widget in (self.backends, self.seconds, self.order, self.repeats, self.run_button,
+                       self.config_button, self.export_button, self.import_button):
+            widget.setEnabled(not busy)
+
+    def _completed(self, checked):
+        row = [backend for _, backend in BACKENDS].index(checked.key)
+        result = checked.result
+        error = float(np.max(np.abs(checked.reference - result.y)))
+        matched = np.allclose(checked.reference, result.y, rtol=1e-10, atol=1e-11)
+        elapsed = "—" if result.elapsed_ms is None else f"{result.elapsed_ms:.3f}"
+        result_values = (f"{result.device} · {result.algorithm}", f"{result.median_ms:.3f}",
+                         elapsed, f"{error:.3g}", "一致" if matched else "偏差超出容差")
+        for column, value in enumerate(result_values, 1):
+            item = QTableWidgetItem(value)
+            item.setToolTip(value)
+            self.table.setItem(row, column, item)
+        self.table.selectRow(row)
+        shown = min(len(result.y), round(checked.sample_rate * 0.04))
+        self.reference_line.setData(*preview_waveform(checked.reference[:shown], checked.sample_rate))
+        self.result_line.setData(*preview_waveform(result.y[:shown], checked.sample_rate))
+        self.status.setText(
+            f"{checked.shape[0]:,} 样本 × {checked.shape[1]} 声道，{checked.sample_rate:,} Hz。"
+            f"纯计算取 {len(result.compute_ms)} 次中位数，"
+            "总耗时含启动、批次处理及相应的数据传输。"
+        )
+
+    def _failed(self, error):
+        self.status.setText(f"对比失败。{error}")

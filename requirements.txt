@@ -1,0 +1,7 @@
+numpy>=2.0
+scipy>=1.14
+PySide6>=6.8
+pyqtgraph>=0.13.7
+sounddevice>=0.5
+soundfile>=0.12
+pyserial>=3.5
