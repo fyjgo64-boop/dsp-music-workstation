@@ -27,8 +27,10 @@ if ($IncludeCuda) {
 }
 Push-Location -LiteralPath $projectRoot
 try {
-    & $Python -c 'from dsp_workstation import _fir_native'
-    if ($LASTEXITCODE -ne 0) { throw 'Build the C++ extension with scripts/build_native.ps1 first.' }
+    & $Python -c 'import mido, soxr; from dsp_workstation import _fir_native; from dsp_workstation.app import Workstation'
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Install requirements-build.txt and build the C++ extension before packaging the workstation.'
+    }
     & $Python -m PyInstaller @arguments $entry
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $releaseRoot = Join-Path $dist 'DSPWorkstation'
