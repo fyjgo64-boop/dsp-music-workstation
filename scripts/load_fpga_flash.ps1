@@ -20,7 +20,10 @@ try {
         --device 'GW5AT-138B' --run 54 --spiaddr '0x000000' --fsFile $bitstream
     $code = $LASTEXITCODE
 } finally {
-    [IO.File]::Delete($bitstream)
-    [IO.Directory]::Delete($scratch)
+    Remove-Item -LiteralPath $bitstream -Force -ErrorAction SilentlyContinue
+    if ((Test-Path -LiteralPath $scratch -PathType Container) -and
+        -not (Get-ChildItem -LiteralPath $scratch -Force)) {
+        Remove-Item -LiteralPath $scratch -Force -ErrorAction SilentlyContinue
+    }
 }
 exit $code
