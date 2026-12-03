@@ -77,14 +77,24 @@ class AudioProgram:
 
 
 def prepare_program(samples, sample_rate, low_hz=250, high_hz=4000, order=1024,
-                    window='hamming'):
+                    window='hamming', *, processing=None):
     dry = channels(samples, np.float32)
     lo, mid, _ = complementary_filters(sample_rate, low_hz, high_hz, order, window)
     delay = order // 2
     # For file playback, remove the common FIR delay before starting all tracks.
     aligned = slice(delay, delay + len(dry))
-    low_band = signal.oaconvolve(dry, lo.astype(np.float32)[:, None], axes=0)[aligned].copy()
-    upper_low = signal.oaconvolve(dry, (lo + mid).astype(np.float32)[:, None], axes=0)[aligned]
+    if processing is None or processing.kind == 'fpga':
+        if processing is not None:
+            calibrated = processing.fir(np.column_stack((lo, lo + mid)), (1.0,))
+            lo, upper = calibrated.T
+        else:
+            upper = lo + mid
+        low_band = signal.oaconvolve(dry, lo.astype(np.float32)[:, None], axes=0)[aligned].copy()
+        upper_low = signal.oaconvolve(dry, upper.astype(np.float32)[:, None], axes=0)[aligned]
+    else:
+        padded = np.pad(dry, ((0, delay), (0, 0)))
+        low_band = processing.fir(padded, lo)[aligned].astype(np.float32)
+        upper_low = processing.fir(padded, lo + mid)[aligned].astype(np.float32)
     bands = (low_band, upper_low - low_band, dry - upper_low)
     return AudioProgram(sample_rate, (low_hz, high_hz), delay, dry, bands)
 

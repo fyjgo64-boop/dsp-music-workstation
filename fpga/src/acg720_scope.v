@@ -43,11 +43,18 @@ module acg720_scope(
 
     wire [255:0] settings;
     wire changed, formula_bank, formula_write;
+    wire audio_start, audio_valid, audio_last, audio_waiting, audio_active, audio_tx, scope_active, scope_tx;
+    wire [7:0] audio_byte;
+    wire [10:0] audio_length;
     wire [10:0] formula_address;
     wire [15:0] formula_value, formula_sample;
     wire [9:0] formula_phase;
-    scope_config parameters(clk, rst_n, uart_rx_pin, settings, changed,
-                            formula_bank, formula_write, formula_address, formula_value);
+    scope_config #(25) parameters(clk, rst_n, uart_rx_pin, settings, changed,
+                            formula_bank, formula_write, formula_address, formula_value,
+                            audio_start, audio_valid, audio_last, audio_byte, audio_length);
+    audio_uart #(25) processing(clk, rst_n, audio_start, audio_valid, audio_last, audio_byte, audio_length,
+                               !scope_active, audio_waiting, audio_active, audio_tx);
+    assign uart_tx_pin = audio_active ? audio_tx : scope_tx;
     scope_ram #(11, 16) formula_memory(clk, formula_write, formula_address, formula_value,
                                        clk, {formula_bank, formula_phase}, formula_sample);
     wire [7:0] sequence_id = settings[7:0];
@@ -117,9 +124,9 @@ module acg720_scope(
                            pclk, {displayed[0], display_address}, display_sample);
     scope_ram report_memory(clk, write_enable, write_address, write_sample,
                             clk, {report_bank, report_column}, report_sample);
-    scope_report telemetry(clk, rst_n, bank, captured, triggered, hpd, single_done, settings[12], sequence_id,
+    scope_report #(25) telemetry(clk, rst_n, bank, captured, triggered, hpd, single_done, settings[12], sequence_id,
                            captured_stride, capture_id, captured_start, trigger_column, report_busy, report_bank, report_column,
-                           report_sample, uart_tx_pin);
+                           report_sample, !audio_waiting && !audio_active, scope_tx, scope_active);
 
     wire [10:0] x;
     wire [9:0] y;
@@ -134,19 +141,28 @@ module acg720_scope(
     scope_tmds_encode blue_encoder(pclk, pixel_ready, video_de, rgb[7:0], {video_vs, video_hs}, blue);
     scope_tmds_encode green_encoder(pclk, pixel_ready, video_de, rgb[15:8], 2'b0, green);
     scope_tmds_encode red_encoder(pclk, pixel_ready, video_de, rgb[23:16], 2'b0, red);
-    // Publish each symbol between rising DDR edges. The related clocks
-    // otherwise share a rising edge at which the serializer can sample it.
-    reg [9:0] blue_word = 10'b1101010100;
-    reg [9:0] green_word = 10'b1101010100;
-    reg [9:0] red_word = 10'b1101010100;
+    reg [9:0] blue_word = 10'b1101010100, green_word = 10'b1101010100, red_word = 10'b1101010100;
+    reg pixel_epoch = 0;
     always @(negedge pclk) begin
         blue_word <= blue;
         green_word <= green;
         red_word <= red;
+        pixel_epoch <= pixel_ready && !pixel_epoch;
     end
-    // Keep symbol loading to a register output in the 251.25 MHz domain.
-    reg [4:0] serial_phase = 5'b00001;
-    always @(posedge serial_clk) serial_phase <= {serial_phase[3:0], serial_phase[4]};
+    // Align once after PLL lock. Two sampling edges put the load strobe near
+    // the centre of the stable pixel word; both clocks then repeat at 5:1.
+    reg [2:0] epoch_sync;
+    reg [4:0] serial_phase;
+    always @(posedge serial_clk or negedge locked) begin
+        if (!locked) begin
+            epoch_sync <= 0;
+            serial_phase <= 0;
+        end else begin
+            epoch_sync <= {epoch_sync[1:0], pixel_epoch};
+            if (serial_phase != 0) serial_phase <= {serial_phase[3:0], serial_phase[4]};
+            else if (epoch_sync[1] != epoch_sync[2]) serial_phase <= 5'b00001;
+        end
+    end
     wire load_symbol = serial_phase[4];
     scope_tmds_output hclk(serial_clk, load_symbol, 10'b1111100000, tmds_clk_p, tmds_clk_n);
     scope_tmds_output hblue(serial_clk, load_symbol, blue_word, tmds_data_p[0], tmds_data_n[0]);

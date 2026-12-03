@@ -40,7 +40,7 @@ def lab_filter(rate, cutoff, order, window):
     return h, (frequency, magnitude_db(gain))
 
 
-def observe(settings, end):
+def observe(settings, end, processing=None):
     rate = settings.rate
     count = min(end, settings.samples)
     long_count = min(end, settings.fft_points)
@@ -59,7 +59,10 @@ def observe(settings, end):
     h, response = lab_filter(rate, settings.cutoff, settings.order, settings.window)
     inputs = data[-count:]
     history = data[-count - settings.order:]
-    filtered = signal.convolve(history, h, mode='full')[:len(history)][-count:]
+    if processing is None:
+        filtered = signal.convolve(history, h, mode='full')[:len(history)][-count:]
+    else:
+        filtered = processing.fir(history, h)[-count:]
     time_in, wave_in = preview_waveform(inputs[:, None], rate)
     time_out, wave_out = preview_waveform(filtered[:, None], rate)
     span = (count - 1) / rate
@@ -72,8 +75,9 @@ def observe(settings, end):
 
 
 class LabPage(QWidget):
-    def __init__(self):
+    def __init__(self, processing=lambda: None):
         super().__init__()
+        self.processing = processing
         self.formula_text = EXAMPLE
         self.formula = None
         self.formula_frequency = 400.0
@@ -276,7 +280,8 @@ class LabPage(QWidget):
             return
         self.requested_end = end
         generation = self.capture_generation = self.generation
-        self.jobs.start(lambda: (generation, observe(plan, end)))
+        route = self.processing()
+        self.jobs.start(lambda: (generation, observe(plan, end, route)))
 
     def _render(self, result):
         generation, frame = result

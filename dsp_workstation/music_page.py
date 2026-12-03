@@ -24,8 +24,11 @@ def _clock(seconds):
 
 
 class MusicPage(QWidget):
-    def __init__(self):
+    def __init__(self, processing=lambda: None):
         super().__init__()
+        self.processing = processing
+        self.program_route = None
+        self.play_after_preparation = False
         self.player = None
         self._source_name = ""
         self._monitor_sequence = None
@@ -153,7 +156,7 @@ class MusicPage(QWidget):
             raise ValueError("设置递增的分频点和偶数阶 FIR。")
         return low, high, order, self.window.currentData()
 
-    def _prepare(self, name, loader):
+    def _prepare(self, name, loader, *, play=False):
         if self.jobs.busy:
             return
         try:
@@ -164,23 +167,26 @@ class MusicPage(QWidget):
             self.status.setText(str(error))
             return
         self.status.setText("正在读取并计算三路分频…")
+        route = self.processing()
+        self.play_after_preparation = play
 
         def prepare():
-            program = loader(*options)
+            program = loader(*options, processing=route)
             dry = program.dry
             low, middle, high = program.bands
             error = 0.0
             for start in range(0, len(dry), 65536):
                 block = slice(start, start + 65536)
                 error = max(error, float(np.max(np.abs(low[block] + middle[block] + high[block] - dry[block]))))
-            return name, program, error
+            return name, program, error, route
 
         self.jobs.start(prepare)
 
     def _open_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择音频", "", "WAV 音频 (*.wav);;所有文件 (*)")
         if path:
-            self._prepare(Path(path).name, lambda *options: load_program(path, *options, adjust_crossover=True))
+            self._prepare(Path(path).name,
+                          lambda *options, **kwargs: load_program(path, *options, adjust_crossover=True, **kwargs))
 
     def _load_demo(self):
         if not self.jobs.busy:
@@ -199,16 +205,17 @@ class MusicPage(QWidget):
             self.low.setMaximum(rate / 2 - 1)
             self.high.setMaximum(rate / 2 - 1)
             self._prepare('XeLaTeX 公式波形',
-                          lambda *options: prepare_program(formula_audio(*parameters), rate, *options))
+                          lambda *options, **kwargs: prepare_program(formula_audio(*parameters), rate, *options, **kwargs))
 
-    def _rebuild(self):
+    def _rebuild(self, *, play=False):
         if self.player is not None:
             source = self.player.program
             self._prepare(self._source_name,
-                          lambda *options: prepare_program(source.dry, source.sample_rate, *options))
+                          lambda *options, **kwargs: prepare_program(source.dry, source.sample_rate, *options, **kwargs),
+                          play=play)
 
     def _program_ready(self, result):
-        name, program, error = result
+        name, program, error, self.program_route = result
         if self.player is not None:
             self.player.close()
         self.player = AudioPlayer(program)
@@ -231,6 +238,9 @@ class MusicPage(QWidget):
         self._update_gains()
         self._enable_controls(False)
         self._refresh_monitor()
+        if self.play_after_preparation:
+            self.play_after_preparation = False
+            self._toggle_play()
 
     def _preparation_failed(self, detail):
         self.status.setText(f"分频失败。{detail}")
@@ -266,6 +276,9 @@ class MusicPage(QWidget):
             return
         if self.player.active:
             self.player.pause()
+        elif self.program_route is not self.processing():
+            self._rebuild(play=True)
+            return
         else:
             try:
                 self.player.start()

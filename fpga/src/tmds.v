@@ -67,20 +67,25 @@ module scope_tmds_output(
     input wire [9:0] symbol,
     output wire p, n
 );
-    reg [4:0] even_bits = 0;
-    reg [4:0] odd_bits = 0;
+    wire [4:0] even_word = {symbol[8], symbol[6], symbol[4], symbol[2], symbol[0]};
+    wire [4:0] odd_word = {symbol[9], symbol[7], symbol[5], symbol[3], symbol[1]};
+    reg [4:0] even_bits = 0, odd_bits = 0;
+    // Give the complementary leg its own final registers so the I/O inputs
+    // do not depend on a serial-clock inverter in the routing fabric.
+    (* keep = "true" *) reg [4:0] inverse_even = 31, inverse_odd = 31;
     always @(posedge bit_clk) begin
         if (load_symbol) begin
-            even_bits <= {symbol[8], symbol[6], symbol[4], symbol[2], symbol[0]};
-            odd_bits <= {symbol[9], symbol[7], symbol[5], symbol[3], symbol[1]};
+            even_bits <= even_word;
+            odd_bits <= odd_word;
+            inverse_even <= ~even_word;
+            inverse_odd <= ~odd_word;
         end else begin
             even_bits <= {1'b0, even_bits[4:1]};
             odd_bits <= {1'b0, odd_bits[4:1]};
+            inverse_even <= {1'b1, inverse_even[4:1]};
+            inverse_odd <= {1'b1, inverse_odd[4:1]};
         end
     end
-    // HDMI1 uses external 49.9-ohm pull-ups. Drive each member of the
-    // pair from an I/O DDR cell, matching the board's reference output.
-    wire unused_p, unused_n;
-    ODDR positive(.Q0(p), .Q1(unused_p), .D0(even_bits[0]), .D1(odd_bits[0]), .TX(1'b0), .CLK(bit_clk));
-    ODDR negative(.Q0(n), .Q1(unused_n), .D0(~even_bits[0]), .D1(~odd_bits[0]), .TX(1'b0), .CLK(bit_clk));
+    ODDR positive(.Q0(p), .Q1(), .D0(even_bits[0]), .D1(odd_bits[0]), .TX(1'b0), .CLK(bit_clk));
+    ODDR negative(.Q0(n), .Q1(), .D0(inverse_even[0]), .D1(inverse_odd[0]), .TX(1'b0), .CLK(bit_clk));
 endmodule

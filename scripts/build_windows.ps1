@@ -17,7 +17,8 @@ $arguments = @('--noconfirm', '--onedir', '--windowed', '--name', 'DSPWorkstatio
                '--hidden-import', 'dsp_workstation._fir_native',
                '--collect-all', '_sounddevice_data', '--collect-all', '_soundfile_data',
                '--exclude-module', 'PyQt5', '--exclude-module', 'PyQt6',
-               '--exclude-module', 'PySide2')
+               '--exclude-module', 'PySide2', '--exclude-module', 'cupy',
+               '--exclude-module', 'cupyx', '--exclude-module', 'cupy_backends')
 if ($IncludeCuda) {
     $cudaLibrary = Join-Path $projectRoot 'dsp_workstation\dsp_cuda.dll'
     if (-not (Test-Path -LiteralPath $cudaLibrary -PathType Leaf)) {

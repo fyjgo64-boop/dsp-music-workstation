@@ -129,9 +129,16 @@ try {{
         header = struct.pack('>9d', count, 4, 0, 0, 0, 0, alpha, 0, state)
         return self._exchange(count, header + np.asarray(samples, dtype='<f8').tobytes())
 
-    def _exchange(self, count, request):
+    def fir(self, samples, coefficients):
+        frames, channels = samples.shape
+        request = struct.pack('>9d', frames, 5, channels, len(coefficients), 0, 0, 0, 0, 0)
+        request += np.asarray(coefficients, dtype='<f8').tobytes()
+        request += np.asarray(samples, dtype='<f8').tobytes()
+        return self._exchange(frames, request, channels)
+
+    def _exchange(self, count, request, channels=2):
         self.socket.sendall(request)
-        data = bytearray(count * 16)
+        data = bytearray(count * channels * 8)
         remaining = memoryview(data)
         while remaining:
             received = self.socket.recv_into(remaining)
@@ -142,7 +149,7 @@ try {{
                     pass
                 raise ConnectionError('MATLAB 实时连接关闭。' + '\n'.join(self.messages))
             remaining = remaining[received:]
-        return np.frombuffer(data, dtype='<f8').reshape(count, 2)
+        return np.frombuffer(data, dtype='<f8').reshape(count, channels)
 
     def __exit__(self, *_):
         connected = self.socket is not None

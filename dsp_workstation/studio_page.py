@@ -19,7 +19,7 @@ from .motion import MotionButton
 from .studio_editors import EffectEditor, PianoEditor, buttons
 from .studio_export import export_audio, export_stems, stretch_clip
 from .studio_midi import MidiInput, MidiTake, midi_inputs
-from .studio_mix import INSTRUMENTS
+from .studio_mix import INSTRUMENTS, amplitude
 from .studio_model import (
     Clip, Effect, History, MediaPool, Note, Project, Track, identifier, load_project,
     midi_clips, save_project, write_midi,
@@ -135,8 +135,9 @@ class ChannelStrip(QFrame):
 
 
 class StudioPage(QWidget):
-    def __init__(self):
+    def __init__(self, processing=lambda: None):
         super().__init__()
+        self.processing = processing
         self.pool = MediaPool()
         self.history = History(demo_project(self.pool))
         self.saved = self.project
@@ -754,8 +755,17 @@ class StudioPage(QWidget):
             self._start(False)
 
     def _start(self, record):
+        route = self.processing()
+        if route is None:
+            self._start_transport(record, None)
+        else:
+            self._do(lambda: route.master(np.zeros((16, 2)), amplitude(self.project.master_gain)),
+                     lambda _: self._start_transport(record, route), '正在准备音频计算后端…')
+
+    def _start_transport(self, record, route):
         try:
-            self.transport.play(self.project, self.pool, device=self.devices, record=record, punch=self.punch)
+            self.transport.play(self.project, self.pool, device=self.devices, record=record,
+                                punch=self.punch, processing=route)
         except (OSError, ValueError, sd.PortAudioError) as error:
             self.message.setText(f'音频设备打开失败。{error}')
             return
@@ -1035,6 +1045,7 @@ class StudioPage(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, '导出混音', f'{self.project.title}.{suffix}', f'{suffix.upper()} (*.{suffix})')
         if path:
             project, pool = self.project, self.pool
+            route = self.processing()
             bounds = project.loop if only_loop.isChecked() else None
             target = lufs.value() if normalized.isChecked() else None
             subtype = 'FLOAT' if encoding.currentIndex() == 1 else 'PCM_24'
@@ -1044,18 +1055,19 @@ class StudioPage(QWidget):
                            if 'lufs' in result else f' · 导出前峰值 {result["peak"]:.3f}')
                 self.message.setText(f'混音已导出 · {result["frames"] / project.rate:.2f} s{metrics}')
 
-            self._do(lambda: export_audio(path, project, pool, subtype=subtype, bounds=bounds, lufs=target),
+            self._do(lambda: export_audio(path, project, pool, subtype=subtype, bounds=bounds, lufs=target, processing=route),
                      finished, '正在离线渲染混音…')
 
     def _stems(self):
         folder = QFileDialog.getExistingDirectory(self, '选择分轨导出的上级目录')
         if folder:
             project, pool = self.project, self.pool
+            route = self.processing()
             destination = Path(folder) / datetime.now().strftime('Stems-%Y%m%d-%H%M%S-%f')
 
             def render():
                 destination.mkdir()
-                return export_stems(destination, project, pool)
+                return export_stems(destination, project, pool, processing=route)
 
             self._do(render, lambda paths: self.message.setText(f'已导出 {len(paths)} 条带轨道效果的分轨。'),
                      '正在渲染分轨…')

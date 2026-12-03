@@ -217,6 +217,11 @@ class ScopeStream:
                 with MatlabScope(endpoint, self.stop) as device:
                     self._timed_blocks(Generator(device.compute, device.filter))
                 return
+            if backend == 'matlab-local':
+                from .matlab_local import LocalMatlabStream
+                with LocalMatlabStream(endpoint, self.stop) as device:
+                    self._timed_blocks(Generator(device.compute, device.filter))
+                return
             if backend == 'cuda':
                 from .native_cuda import CudaScope
                 with CudaScope() as device:

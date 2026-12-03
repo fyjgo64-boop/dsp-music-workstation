@@ -1,5 +1,5 @@
 function run_scope_stream(port, readyFile)
-% Serve DDS or supplied samples over SSH-forwarded loopback.
+% Serve signal generation and state-independent FIR blocks on loopback.
 server = java.net.ServerSocket(port, 1, java.net.InetAddress.getByName('127.0.0.1'));
 closeServer = onCleanup(@() server.close()); %#ok<NASGU>
 server.setSoTimeout(30000);
@@ -7,15 +7,17 @@ marker = fopen(readyFile, 'w');
 if marker < 0
     error('dsp:scope:ReadyFile', 'Could not publish scope readiness.');
 end
+fprintf(marker, '%d\n', server.getLocalPort());
 fclose(marker);
 
 client = server.accept();
 closeClient = onCleanup(@() client.close()); %#ok<NASGU>
-client.setSoTimeout(8000);
+if port ~= 0
+    client.setSoTimeout(8000);
+end
 client.setTcpNoDelay(true);
 input = java.io.DataInputStream(java.io.BufferedInputStream(client.getInputStream()));
 inputChannel = java.nio.channels.Channels.newChannel(input);
-sampleBuffer = java.nio.ByteBuffer.allocate(4096 * 8);
 output = client.getOutputStream();
 while true
     try
@@ -32,6 +34,19 @@ while true
         config(index) = input.readDouble();
     end
     shape = config(2);
+    if shape == 5
+        channels = config(3);
+        taps = config(4);
+        if n < 1 || n > 16384 || n ~= fix(n) || ~ismember(channels, 1:8) || ~ismember(taps, 1:4097)
+            error('dsp:scope:Config', 'Invalid FIR block request.');
+        end
+        batch = readSamples(inputChannel, n * channels + taps);
+        samples = reshape(batch(taps+1:end), channels, []);
+        result = filter(batch(1:taps), 1, samples, [], 2);
+        bytes = typecast(reshape(result, 1, []), 'int8');
+        output.write(bytes, int32(0), int32(numel(bytes)));
+        continue;
+    end
     if any(~isfinite(config)) || n < 1 || n > 4096 || n ~= fix(n) || ~ismember(shape, 0:4)
         error('dsp:scope:Config', 'Invalid scope request.');
     end
@@ -43,18 +58,7 @@ while true
     phase = config(8);
     history = config(9);
     if shape == 4
-        sampleBuffer.clear();
-        sampleBuffer.limit(int32(n * 8));
-        while sampleBuffer.hasRemaining()
-            if inputChannel.read(sampleBuffer) < 0
-                error('dsp:scope:Samples', 'The formula sample block ended early.');
-            end
-        end
-        bytes = sampleBuffer.array();
-        raw = reshape(typecast(bytes(1:n*8), 'double'), 1, []);
-        if any(~isfinite(raw))
-            error('dsp:scope:Samples', 'Formula samples must be finite.');
-        end
+        raw = readSamples(inputChannel, n);
     else
         cycle = mod(phase + (0:n-1) * increment, 1);
         switch shape
@@ -72,5 +76,25 @@ while true
     processed = filter(alpha, [1, alpha - 1], raw, (1 - alpha) * history);
     bytes = typecast(reshape([raw; processed], 1, []), 'int8');
     output.write(bytes, int32(0), int32(numel(bytes)));
+end
+end
+
+function samples = readSamples(channel, count)
+persistent buffer
+bytesNeeded = int32(count * 8);
+if isempty(buffer) || buffer.capacity() ~= bytesNeeded
+    buffer = java.nio.ByteBuffer.allocate(bytesNeeded);
+else
+    buffer.clear();
+end
+while buffer.hasRemaining()
+    if channel.read(buffer) < 0
+        error('dsp:scope:Samples', 'A sample block ended early.');
+    end
+end
+bytes = buffer.array();
+samples = reshape(typecast(bytes(1:count*8), 'double'), 1, []);
+if any(~isfinite(samples))
+    error('dsp:scope:Samples', 'Samples and filter coefficients must be finite.');
 end
 end

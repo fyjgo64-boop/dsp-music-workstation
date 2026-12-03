@@ -15,10 +15,11 @@ from .formula import EXAMPLE, Formula
 from .formula_dialog import FormulaDialog
 from .matlab_ssh import MatlabEndpoint
 from .motion import MotionButton
+from .processing import BACKEND_LABELS
 from .ui import CYAN, MUTED, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label, toolbar
 
 
-BACKENDS = (("SciPy", "scipy"), ("C++", "cpp"), ("MATLAB · SSH", "matlab"), ("CUDA", "cuda"))
+BACKENDS = (("SciPy", "scipy"), *((label, key) for key, label in BACKEND_LABELS), ("MATLAB · SSH", "matlab"))
 
 
 class EndpointDialog(QDialog):
@@ -97,15 +98,21 @@ class Comparison:
     def check(cls, key, case, result):
         reference = case.reference
         error = float(np.max(np.abs(reference - result.y)))
-        matched = np.allclose(reference, result.y, rtol=1e-10, atol=1e-11)
+        # Board samples use scaled Q28 arithmetic. Reserve the double precision
+        # comparison for the CPU, GPU and MATLAB implementations.
+        if key == 'fpga':
+            matched = error <= 3e-6 * max(1.0, float(np.max(np.abs(reference))))
+        else:
+            matched = np.allclose(reference, result.y, rtol=1e-10, atol=1e-11)
         return cls(key, case.fs, case.x.shape, reference, result, error, matched)
 
 
 class BenchmarkPage(QWidget):
-    def __init__(self, config_path):
+    def __init__(self, config_path, *, routes=None):
         super().__init__()
         self.config_path = Path(config_path)
         self.endpoint = None
+        self.routes = routes if routes is not None else {}
         self.playing = None
         self.formula_text = EXAMPLE
         self.formula_parameters = Formula(EXAMPLE), 440, .8
@@ -168,8 +175,8 @@ class BenchmarkPage(QWidget):
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setMinimumHeight(165)
-        self.table.setMaximumHeight(180)
+        self.table.setMinimumHeight(212)
+        self.table.setMaximumHeight(220)
         results, results_layout = panel(None)
         results_layout.addWidget(self.table)
         layout.addWidget(results)
@@ -246,17 +253,21 @@ class BenchmarkPage(QWidget):
         if settings is None:
             return
         key, count, endpoint = self.backends.currentData(), self.repeats.value(), self.endpoint
+        route = self.routes.get(key)
         if key == "matlab" and endpoint is None:
             self.status.setText("请先配置远端 MATLAB，或用 MAT 文件交接。")
             return
 
         def compare():
             case = benchmark_case(*settings)
-            result = run_benchmark(case, key, count, endpoint=endpoint)
+            result = route.benchmark(case, count) if route else run_benchmark(case, key, count, endpoint=endpoint)
             return Comparison.check(key, case, result)
 
         self.status.setText(f"正在运行 {self.backends.currentText()}，共 {count} 次…")
         self.jobs.start(compare)
+
+    def choose_backend(self, key):
+        self.backends.setCurrentIndex(self.backends.findData(key))
 
     def _export(self):
         settings = self._case_settings()

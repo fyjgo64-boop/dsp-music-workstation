@@ -11,7 +11,7 @@ module tb_scope;
     wire [9:0] formula_phase;
     wire [15:0] formula_value, formula_sample;
     scope_config #(UART_BIT) config_rx(clk, rst_n, incoming, settings, changed,
-                formula_bank, formula_write, formula_address, formula_value);
+                formula_bank, formula_write, formula_address, formula_value, , , , , );
     scope_ram #(11, 16) formula_memory(clk, formula_write, formula_address, formula_value,
                                       clk, {formula_bank, formula_phase}, formula_sample);
     wire [2:0] shape = settings[12] ? 3'd4 : {1'b0, settings[9:8]};
@@ -42,7 +42,7 @@ module tb_scope;
                           clk, {read_bank, telemetry_column}, telemetry_sample);
     scope_report #(UART_BIT, 95000) report_tx(clk, rst_n, bank, captured, triggered, 1'b1, single_done, settings[12],
                           settings[7:0], stride, capture_id, captured_start, captured_trigger, busy, read_bank, telemetry_column,
-                          telemetry_sample, outgoing);
+                          telemetry_sample, 1'b1, outgoing, );
     wire [7:0] uart_byte;
     wire uart_valid;
     uart_rx #(UART_BIT) host_rx(clk, rst_n, outgoing, uart_byte, uart_valid);

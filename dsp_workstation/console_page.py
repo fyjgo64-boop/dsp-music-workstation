@@ -28,8 +28,9 @@ PRESETS = (('平直', (0, 0, 0, 0, 0, 0)), ('重低音', (8, 5, 0, -2, -2, 0)),
 
 
 class ConsolePage(QWidget):
-    def __init__(self):
+    def __init__(self, processing=lambda: None):
         super().__init__()
+        self.processing = processing
         self.player = None
         self.pool = None
         self.formula_text = EXAMPLE
@@ -306,12 +307,21 @@ class ConsolePage(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, '导出处理后的音频', 'SpectraLab.wav', 'WAV (*.wav)')
         if path:
             samples, plan = self.player.program.dry, self._plan()
-            if self.jobs.start(lambda: export_equalizer(path, samples, plan)):
+            route = self.processing()
+            if self.jobs.start(lambda: export_equalizer(path, samples, plan, route)):
                 self.pending = 'export'
 
     def _completed(self, value):
         if self.pending == 'load':
             self._replace(*value)
+        elif self.pending == 'play':
+            try:
+                self.player.processing = value
+                self.player.start()
+                self.timer.start()
+                self._update_monitor()
+            except (sd.PortAudioError, OSError) as error:
+                self._error(str(error))
         else:
             self.stats.setText('处理后的 24-bit WAV 已导出。')
 
@@ -319,6 +329,7 @@ class ConsolePage(QWidget):
         self.open.setEnabled(not active)
         self.formula_button.setEnabled(not active)
         self.export.setEnabled(not active)
+        self.play.setEnabled(not active)
 
     def _error(self, error):
         self.stats.setText(error)
@@ -328,8 +339,18 @@ class ConsolePage(QWidget):
             if self.player.active:
                 self.player.pause()
             else:
-                self.player.start()
-                self.timer.start()
+                route = self.processing()
+                if route is None:
+                    self.player.start()
+                    self.timer.start()
+                elif not self.jobs.busy:
+                    def prepare():
+                        route.fir(np.zeros((16, 2)), (1.0,))
+                        return route
+                    self.stats.setText('正在准备音频计算后端…')
+                    if self.jobs.start(prepare):
+                        self.pending = 'play'
+                    return
             self._update_monitor()
         except (sd.PortAudioError, OSError) as error:
             self._error(str(error))
@@ -354,6 +375,13 @@ class ConsolePage(QWidget):
     def _update_monitor(self):
         player = self.player
         if player is None or not self.isVisible():
+            return
+        if player.error:
+            error, player.error = player.error, ''
+            player.pause()
+            self.timer.stop()
+            self.play.setText('播放')
+            self.stats.setText(error)
             return
         self.play.setText('暂停' if player.active else '播放')
         if not player.active:

@@ -197,8 +197,9 @@ class MixBlock:
 
 
 class Mixer:
-    def __init__(self, project, pool):
+    def __init__(self, project, pool, processing=None):
         self.pool = pool
+        self.processing = processing
         self.project = None
         self.track_mixers = {}
         self.master_effects = ()
@@ -265,7 +266,13 @@ class Mixer:
                 master += mix
         if stem is None:
             master = process_effects(self.master, master, rate)
-            master *= amplitude(self.project.master_gain)
+        gain = amplitude(self.project.master_gain) if stem is None else 1.0
+        if self.processing is None:
+            master *= gain
+        elif playback:
+            master = self.processing.master(master, gain).astype(np.float32)
+        else:
+            master = self.processing.fir(master, (gain,)).astype(np.float32)
         if playback and self.project.metronome:
             self._click(master, frame)
         meters[''] = float(np.max(np.abs(master)))

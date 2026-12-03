@@ -2,7 +2,9 @@
 
 Windows 上的 PySide6 工作站，沿用 SpectraLab 初版的实时调音与分析布局，支持多轨音乐制作、基础 DSP 实验以及 C++、原生 CUDA、远端 MATLAB 和 ACG720 实时仪器。
 
-界面采用 Qt 软件绘制，页头和导航使用非线性过渡。C++、远端 MATLAB 和 ACG720 控制端可在没有独立显卡的 PC 上运行。
+界面采用 Qt 软件绘制，页头和导航使用非线性过渡。C++、本机 MATLAB 和 ACG720 控制端可在没有独立显卡的 PC 上运行。
+
+在左侧「计算后端」选择 C++、CUDA、MATLAB 或 FPGA。发生器、示波器、DSP 实验、调音台、分频试听和音乐工作室共用同一套控制和工程。实时 FIR、分频、工作室主输出和离线渲染调用所选后端。音频设备、录音、MIDI、工程编辑及 VST3 插件由同一台 PC 上的工作站管理。已开始的录音、播放和导出使用启动任务时的后端。
 
 ## 从源码启动
 
@@ -28,7 +30,7 @@ py -3.13 -m venv .venv
 - **实时仪器**使用统一的 50 kSa/s 信号发生器和双通道采集。触发源可选 CH A 和 CH B，支持边沿、窗口、正负脉宽和矮脉冲，可调迟滞、触发释抑和预触发位置。自动、正常、单次与自由扫描对应不同采集行为，CSV 中的触发点为时间零。
 - **基础 DSP 实验**连续采集常规三音、近频双音、混叠示例或 XeLaTeX 公式信号，实时显示滤波前后波形和频谱。长窗、实采和补零频谱取自同一采样时间线。
 - **音乐音效**支持 WAV、立体声样例和 XeLaTeX 波形。后台完成对齐分频，播放时实时调整增益、独听和静音。输入与监听输出波形来自同一段播放数据。
-- **多后端对比**在相同双精度双声道 FIR 任务上测量 SciPy、C++、远端 MATLAB 和 CUDA。表格显示数值误差、重复计算中位数和总耗时，波形按采样时钟回放实际对照结果。
+- **多后端对比**使用同一组双声道 FIR 数据测量 C++、本机 MATLAB、CUDA 和 FPGA，可用 SciPy 作为参考。表格显示数值误差、重复计算中位数和总耗时，波形按采样时钟回放实际对照结果。
 - **FPGA 控制台**支持 ACG720 模拟板与参考固件。J2 USB-UART 使用 230400 8N1，命令和状态帧按 CRC16 及序号核对。界面提供固件的板载信号源、两档采样率、两组预置三音、观测档位和板载窗。调试使用仿真或 SRAM 加载，Flash 烧写留到交付阶段。
 
 ## XeLaTeX 数学公式
@@ -52,15 +54,19 @@ Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 
 .\scripts\load_fpga_sram.ps1 -Programmer 'C:\Gowin\Programmer\bin\programmer_cli.exe'
 ```
 
-默认加载目标为 SRAM，断电后开发板重新从 Flash 启动。CH A 是板上发生器输出，CH B 是板上低通输出。J2 每帧回传 512 列中的 128 个点，PC 时轴按回传点间距显示。
+调试用 SRAM 脚本。交付时使用 `scripts/load_fpga_flash.ps1 -Programmer <programmer_cli.exe> -Location <JTAG位置>` 写入并校验板载 SPI Flash 的启动区。CH A 是板上发生器输出，CH B 是板上低通输出。J2 每帧回传 512 列中的 128 个点，PC 时轴按回传点间距显示。
 
 FPGA 公式以 `1/f` 秒为周期。PC 将该区间采成 1024 点，经 J2 上传，板上在校验通过后切换到新波表，并以 50 kSa/s 连续输出、采集和触发。
+
+FPGA 音频与仪器共用 J2 USB 串口。此版本使用 2,000,000 baud，PC 会识别 CH340 串口。FPGA 做定点 PCM 增益、频谱乘法和滤波参数校准。播放时 PC 保持声卡采样时钟，串口传输混音控制参数和 FIR 系数，离线处理与仪器实验可发送完整数据块。
 
 基础原型设计参考 Logic Pro、Ableton Live 和 REAPER 的通用录音、编曲和混音流程。[Logic Pro 用户指南](https://support.apple.com/guide/logicpro/welcome-lgcpe355f8be/mac) · [Ableton Live 工作流](https://www.ableton.com/en/live-manual/12/live-concepts/) · [REAPER 功能](https://www.reaper.fm/about.php)
 
 ## MATLAB 联调
 
-远端 Windows 项目中放置 DSH 提供的 `matlab/run_fir_job.m`。在多后端页面的 **MATLAB 连接设置** 中填写 SSH 登录地址、远端项目目录和可执行文件。按本机 OpenSSH 配置填写私钥路径、主机密钥记录和主机密钥别名。设置保存在本机 `.matlab-ssh.json`，也可通过 `--matlab-config` 指定路径。
+「MATLAB · 本机」会查找运行工作站的电脑上的 MATLAB，并以本机进程执行。可从侧栏的「本机 MATLAB 路径」选择安装目录中的 `bin/matlab.exe`。安装在 `D:\Program Files\MATLAB\R2025b` 的版本可自动识别。测试包包含 MATLAB 脚本，实时仪器和音频处理使用本机回环连接。
+
+如需原有的 SSH 批量对照，在「多后端对比」选择「MATLAB · SSH」。用该页的 MATLAB 连接设置填写 SSH 登录地址、远端项目目录和可执行文件。设置保存在本机 `.matlab-ssh.json`，也可通过 `--matlab-config` 指定路径。
 
 工作站通过 SCP 交换 MAT 文件，通过 SSH 编码命令运行 MATLAB。每次任务有独立的远端目录，MATLAB 以 `-wait -batch` 启动，纯计算计时由 MATLAB 端返回。[MathWorks Windows 启动选项](https://www.mathworks.com/help/matlab/ref/matlabwindows.html)
 

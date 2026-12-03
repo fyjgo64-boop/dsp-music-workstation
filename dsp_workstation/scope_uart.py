@@ -1,22 +1,20 @@
 from binascii import crc_hqx
+from secrets import randbelow
 from struct import Struct
 from time import monotonic
 
 import numpy as np
-import serial
-
 from .scope import ARB_POINTS, COLUMNS, FORMULA_WAVE, RATE, ScopeFrame
-from .uart import BAUD_RATE
+from .serial_board import TRACE, TRACE_SIZE, acquire_board, release_board
 
 
 CONFIG = b'\xA9\x53'
 FORMULA = b'\xA9\x57'
-TRACE = b'\x53\xA9'
 SETTINGS = Struct('<BBIhhHHBhhHHHHHBH')
 REPORT = Struct('<BBHBH')
 OBSERVATIONS = 128
 TELEMETRY_DECIMATION = 4
-REPORT_SIZE = 2 + REPORT.size + OBSERVATIONS * 4 + 2
+REPORT_SIZE = TRACE_SIZE
 
 
 def configure_frame(sequence, settings, *, commit_formula=False):
@@ -77,11 +75,10 @@ class TraceDecoder:
 
 class HardwareScope:
     def __init__(self, port):
-        if not port:
-            raise ValueError('请选择 ACG720 的 J2 串口')
-        self.serial = serial.Serial(port, BAUD_RATE, timeout=0.06, write_timeout=0.25)
+        self.link = acquire_board(port)
         self.decoder = TraceDecoder()
-        self.sequence = 0
+        self.sequence = randbelow(256)
+        self.seen = 0
         self.settings = None
         self.frame = None
         self.formula_key = None
@@ -91,7 +88,7 @@ class HardwareScope:
         return self
 
     def __exit__(self, *_):
-        self.serial.close()
+        release_board(self.link)
 
     def read(self, settings, stop):
         formula = settings.waveform == FORMULA_WAVE
@@ -101,15 +98,14 @@ class HardwareScope:
             upload = formula and key != self.formula_key
             packet = formula_frame(self.sequence, settings) if upload else b''
             packet += configure_frame(self.sequence, settings, commit_formula=upload)
-            self.serial.reset_input_buffer()
-            self.decoder.data.clear()
-            if self.serial.write(packet) != len(packet):
-                raise OSError('ACG720 配置帧发送不完整')
+            self.link.send(packet)
             self.settings = settings
         deadline = monotonic() + 1.2
         while not stop.is_set() and monotonic() < deadline:
-            chunk = self.serial.read(min(1024, max(1, self.serial.in_waiting)))
-            for acknowledgment, flags, capture, stride, trigger_column, samples in self.decoder.feed(chunk):
+            self.seen, packet = self.link.next_trace(self.seen, stop, deadline)
+            if packet is None:
+                break
+            for acknowledgment, flags, capture, stride, trigger_column, samples in self.decoder.feed(packet):
                 if acknowledgment != self.sequence or bool(flags & 16) != formula:
                     continue
                 if formula:

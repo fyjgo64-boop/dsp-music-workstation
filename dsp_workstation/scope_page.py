@@ -12,6 +12,7 @@ from .dsp import spectrum
 from .formula import EXAMPLE, Formula
 from .formula_dialog import FormulaDialog
 from .motion import MotionButton
+from .processing import BACKEND_LABELS
 from .scope import ARB_POINTS, FORMULA_WAVE, RATE, STRIDES, WAVES, ScopeSettings, ScopeStream
 from .scope_trigger import Sweep, Trigger, TriggerKind
 from .uart import ports
@@ -103,9 +104,7 @@ class ScopePage(QWidget):
         bar, actions = toolbar()
         layout.addWidget(bar)
         self.backend = QComboBox()
-        for key, label in (('cpp', 'C++ · CPU'), ('cuda', 'CUDA · GPU'),
-                           ('matlab', 'MATLAB · SSH'), ('fpga', 'ACG720 · FPGA'),
-                           ('simulator', 'FPGA · 软件模拟')):
+        for key, label in BACKEND_LABELS:
             self.backend.addItem(label, key)
         self.port = QComboBox()
         self.port.setAccessibleName('ACG720 J2 串口')
@@ -233,6 +232,12 @@ class ScopePage(QWidget):
             self.close_stream()
         self._scan()
         self.backend.setCurrentIndex(self.backend.findData('fpga'))
+
+    def select_backend(self, key):
+        if self.backend.currentData() != key:
+            if self.stream is not None:
+                self.close_stream()
+            self.backend.setCurrentIndex(self.backend.findData(key))
 
     def settings(self):
         shape = self.waveform.currentIndex()

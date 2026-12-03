@@ -168,7 +168,7 @@ class StudioTransport:
     def active(self):
         return self.stream is not None
 
-    def play(self, project, pool, *, device=(None, None), record=False, punch=False):
+    def play(self, project, pool, *, device=(None, None), record=False, punch=False, processing=None):
         if self.active:
             return
         self.stop = Event()
@@ -204,7 +204,7 @@ class StudioTransport:
             else:
                 self.stream = sd.OutputStream(samplerate=project.rate, blocksize=BUFFER, device=device[1],
                                               channels=2, dtype='float32', callback=self._output)
-            self.worker = Thread(target=self._produce, args=(pool, record), name='Studio render', daemon=True)
+            self.worker = Thread(target=self._produce, args=(pool, record, processing), name='Studio render', daemon=True)
             self.worker.start()
             self.stream.start()
         except Exception:
@@ -264,9 +264,9 @@ class StudioTransport:
                 self.wake.set()
                 return packet
 
-    def _produce(self, pool, recording):
+    def _produce(self, pool, recording, processing=None):
         try:
-            mixer = Mixer(self.project, pool)
+            mixer = Mixer(self.project, pool, processing)
             clock = cycle = position = 0
             generation = -1
             ended = False

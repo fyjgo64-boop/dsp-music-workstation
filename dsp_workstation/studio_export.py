@@ -26,7 +26,7 @@ def stretch_clip(pool, clip, rate, speed, semitones):
                    fade_out=min(length, round(clip.fade_out / speed)))
 
 
-def export_audio(path, project, pool, *, subtype='PCM_24', bounds=None, stem=None, lufs=None):
+def export_audio(path, project, pool, *, subtype='PCM_24', bounds=None, stem=None, lufs=None, processing=None):
     path = Path(path)
     output_format = 'FLAC' if path.suffix.lower() == '.flac' else 'WAV'
     if output_format == 'FLAC':
@@ -36,7 +36,7 @@ def export_audio(path, project, pool, *, subtype='PCM_24', bounds=None, stem=Non
         begin, end = bounds or (0, project.end + project.rate)
         if end <= begin:
             raise ValueError('导出范围为空')
-        mixer = Mixer(project, pool)
+        mixer = Mixer(project, pool, processing)
         peak = 0.0
         with sf.SoundFile(raw_path, 'w', project.rate, 2, subtype='FLOAT') as output:
             for cursor in range(0, end, 4096):
@@ -101,7 +101,7 @@ def _master(source, target, rate, target_lufs, format_name, subtype):
     return {'lufs': float(stats['output_i']), 'true_peak': float(stats['output_tp'])}
 
 
-def export_stems(directory, project, pool, bounds=None):
+def export_stems(directory, project, pool, bounds=None, *, processing=None):
     directory = Path(directory)
     results = []
     # Preserve the shared timeline and keep the master render distinct from stems.
@@ -110,6 +110,6 @@ def export_stems(directory, project, pool, bounds=None):
         if track.kind != 'bus' and not track.mute and track.clips:
             name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', '_', track.name).strip(' .') or 'Track'
             path = directory / f'{index:02d} {name}.wav'
-            export_audio(path, project, pool, bounds=bounds, stem=track.id)
+            export_audio(path, project, pool, bounds=bounds, stem=track.id, processing=processing)
             results.append(path)
     return results

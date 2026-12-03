@@ -7,12 +7,12 @@ import soundfile as sf
 from .dsp import prepare_program
 
 
-def load_program(path, low_hz, high_hz, order=1024, window='hamming', *, adjust_crossover=False):
+def load_program(path, low_hz, high_hz, order=1024, window='hamming', *, adjust_crossover=False, processing=None):
     samples, fs = sf.read(path, dtype='float32', always_2d=True)
     if adjust_crossover and high_hz >= fs / 2:
         high_hz = round(fs * 0.45, 1)
         low_hz = min(low_hz, round(high_hz / 2, 1))
-    return prepare_program(samples, fs, low_hz, high_hz, order, window)
+    return prepare_program(samples, fs, low_hz, high_hz, order, window, processing=processing)
 
 
 def demo_samples():
@@ -29,9 +29,9 @@ def demo_samples():
     return samples, fs
 
 
-def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming'):
+def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming', *, processing=None):
     samples, fs = demo_samples()
-    return prepare_program(samples, fs, low_hz, high_hz, order, window)
+    return prepare_program(samples, fs, low_hz, high_hz, order, window, processing=processing)
 
 
 def formula_audio(formula, rate, frequency, amplitude, seconds):

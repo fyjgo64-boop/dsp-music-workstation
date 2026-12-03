@@ -76,7 +76,10 @@ module scope_config #(parameter CLKS_PER_BIT = 217)(
     output reg changed, formula_bank,
     output wire formula_write,
     output wire [10:0] formula_address,
-    output wire [15:0] formula_value
+    output wire [15:0] formula_value,
+    output wire audio_start, audio_valid, audio_last,
+    output wire [7:0] audio_byte,
+    output wire [10:0] audio_length
 );
     wire [7:0] byte_in;
     wire valid;
@@ -86,7 +89,8 @@ module scope_config #(parameter CLKS_PER_BIT = 217)(
     localparam WAIT_HEADER = 4'd0, PACKET_TYPE = 4'd1, CONFIG_BODY = 4'd2,
                CONFIG_CRC_LOW = 4'd3, CONFIG_CRC_HIGH = 4'd4,
                TABLE_SEQUENCE = 4'd5, TABLE_BODY = 4'd6,
-               TABLE_CRC_LOW = 4'd7, TABLE_CRC_HIGH = 4'd8;
+               TABLE_CRC_LOW = 4'd7, TABLE_CRC_HIGH = 4'd8,
+               AUDIO_LENGTH_LOW = 4'd9, AUDIO_LENGTH_HIGH = 4'd10, AUDIO_BODY = 4'd11;
     reg [3:0] state;
     reg [10:0] index;
     reg [255:0] body;
@@ -94,6 +98,12 @@ module scope_config #(parameter CLKS_PER_BIT = 217)(
     reg [7:0] low_byte, table_sequence_id;
     reg table_pending, table_loaded;
     reg [18:0] idle;
+    assign audio_length = {byte_in[2:0],low_byte};
+    assign audio_start = valid && state == AUDIO_LENGTH_HIGH && byte_in[7:3] == 0 &&
+                         audio_length >= 14 && audio_length <= 1422;
+    assign audio_valid = valid && state == AUDIO_BODY;
+    assign audio_last = index == 1;
+    assign audio_byte = byte_in;
     // Receive into the inactive bank and switch only on a matching valid configuration.
     assign formula_write = rst_n && valid && state == TABLE_BODY && index[0];
     assign formula_address = {~formula_bank, index[10:1]};
@@ -128,6 +138,8 @@ module scope_config #(parameter CLKS_PER_BIT = 217)(
                         end else if (byte_in == 8'h57) begin
                             table_pending <= 0;
                             state <= TABLE_SEQUENCE;
+                        end else if (byte_in == 8'h58) begin
+                            state <= AUDIO_LENGTH_LOW;
                         end else if (byte_in != 8'ha9) state <= WAIT_HEADER;
                     end
                     CONFIG_BODY: begin
@@ -172,6 +184,18 @@ module scope_config #(parameter CLKS_PER_BIT = 217)(
                         table_pending <= {byte_in, low_byte} == check;
                         state <= WAIT_HEADER;
                     end
+                    AUDIO_LENGTH_LOW: begin
+                        low_byte <= byte_in;
+                        state <= AUDIO_LENGTH_HIGH;
+                    end
+                    AUDIO_LENGTH_HIGH: begin
+                        index <= audio_length;
+                        state <= audio_start ? AUDIO_BODY : WAIT_HEADER;
+                    end
+                    AUDIO_BODY: begin
+                        index <= index - 1'b1;
+                        if (audio_last) state <= WAIT_HEADER;
+                    end
                     default: state <= WAIT_HEADER;
                 endcase
             end else if (state != WAIT_HEADER) begin
@@ -190,7 +214,8 @@ module scope_report #(parameter CLKS_PER_BIT = 217, REPORT_INTERVAL = 2000000)(
     output reg busy, read_bank,
     output wire [8:0] read_column,
     input wire [31:0] read_sample,
-    output wire tx
+    input wire allow_start,
+    output wire tx, active
 );
     `include "crc16.vh"
     reg [20:0] timer;
@@ -200,6 +225,7 @@ module scope_report #(parameter CLKS_PER_BIT = 217, REPORT_INTERVAL = 2000000)(
     reg [8:0] offset_column;
     reg [7:0] next_byte;
     wire ready;
+    assign active = busy || !ready;
     wire [9:0] offset = index - 10'd9;
     assign read_column = offset_column + {offset[8:2], 2'b00};
     always @* begin
@@ -239,7 +265,7 @@ module scope_report #(parameter CLKS_PER_BIT = 217, REPORT_INTERVAL = 2000000)(
             offset_column <= 0;
         end else begin
             if (timer != 0) timer <= timer - 1'b1;
-            if (!busy && timer == 0 && ready) begin
+            if (!busy && timer == 0 && ready && allow_start) begin
                 header <= {7'b0, trigger_column, stride, capture_id, 3'b0, formula_active, single_done, hpd,
                            triggered, capture_valid, sequence_id};
                 read_bank <= bank;
