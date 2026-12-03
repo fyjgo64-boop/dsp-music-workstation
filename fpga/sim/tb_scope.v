@@ -46,37 +46,45 @@ module tb_scope;
     wire [23:0] rgb;
     wire [8:0] display_column;
     wire [8:0] display_address = display_start + display_column;
-    wire [13:0] x_scaled = {x, 3'b0} / 14'd5;
-    wire [9:0] y_scaled = y + (y >> 1);
     wire [31:0] display_sample;
     scope_ram video_memory(clk, write_enable, write_address, write_sample,
                            pixel_clk, {display_bank, display_address}, display_sample);
     scope_video_timing scan(pixel_clk, rst_n, x, y, de, hs, vs, blank);
-    scope_video_view screen(pixel_clk, rst_n, de, hs, vs, x_scaled[10:0], y_scaled, display_sample,
+    scope_video_view screen(pixel_clk, rst_n, de, hs, vs, x, y, display_sample,
                            display_valid, triggered, settings[11] && !single_done, settings[10], settings[9:8], frequency, captured_trigger,
                            display_column, pixel_de, pixel_hs, pixel_vs, rgb);
 
     reg [7:0] commands [0:71];
     integer trace_file, screen_file, i, frame = 0, pixels = 0, commits = 0;
     integer trace_bottom = 0, lower_visible = 0;
+    integer scan_x = 0, scan_y = 0;
     reg finished_uart = 0, finished_video = 0;
     always @(posedge clk) begin
         if (uart_valid && !finished_uart) $fwrite(trace_file, "%c", uart_byte);
         if (changed) commits = commits + 1;
     end
     always @(posedge pixel_clk) begin
+        if (rst_n) begin
+            if (x != scan_x || y != scan_y || de !== (scan_x < 1024 && scan_y < 600) ||
+                hs !== (scan_x >= 1068 && scan_x < 1156) || vs !== !(scan_y >= 603 && scan_y < 609))
+                $fatal(1, "Panel scan timing or sync polarity mismatch");
+            if (scan_x == 1343) begin
+                scan_x = 0;
+                scan_y = scan_y == 624 ? 0 : scan_y + 1;
+            end else scan_x = scan_x + 1;
+        end
         if (blank) begin
             display_bank <= bank;
             display_valid <= captured;
             display_start <= captured_start;
             frame <= frame + 1;
         end
-        if (frame == 1 && pixel_de && !finished_video && y < 480) begin
+        if (frame == 1 && pixel_de && !finished_video && y < 600) begin
             $fwrite(screen_file, "%c%c%c", rgb[23:16], rgb[15:8], rgb[7:0]);
             pixels = pixels + 1;
-            if (rgb == 24'h77b3ff && y_scaled > 420 && y_scaled < 565) lower_visible = lower_visible + 1;
-            if (rgb == 24'h77b3ff && y_scaled >= 580 && y_scaled < 588) trace_bottom = trace_bottom + 1;
-            if (pixels == 800 * 480) begin
+            if (rgb == 24'h77b3ff && y > 350 && y < 490) lower_visible = lower_visible + 1;
+            if (rgb == 24'h77b3ff && y >= 500 && y < 512) trace_bottom = trace_bottom + 1;
+            if (pixels == 1024 * 600) begin
                 if (lower_visible < 200 || trace_bottom > 0) $fatal(1, "Negative samples clipped on screen");
                 $fclose(screen_file);
                 finished_video = 1;
@@ -103,7 +111,7 @@ module tb_scope;
         $readmemh("scope_config.hex", commands);
         trace_file = $fopen("scope_trace.bin", "wb");
         screen_file = $fopen("scope_screen.ppm", "wb");
-        $fwrite(screen_file, "P6\n800 480\n255\n");
+        $fwrite(screen_file, "P6\n1024 600\n255\n");
         repeat (12) @(negedge clk);
         rst_n = 1;
         for (i = 0; i < 36; i = i + 1) send(commands[i]);

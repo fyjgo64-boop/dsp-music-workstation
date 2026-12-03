@@ -9,7 +9,8 @@ module acg720_scope(
     wire rst_n = sys_reset[3];
     wire locked, serial_clk, pclk;
 
-    // ACG720 HDMI1 uses the board example's 33 MHz pixel and 165 MHz DDR clocks.
+    // The panel's EDID specifies a 50.25 MHz pixel clock. Use the same
+    // 1256.25 MHz VCO for the pixel clock and its 251.25 MHz DDR clock.
     PLL hdmi_pll(.CLKIN(clk), .CLKOUT0(pclk), .CLKOUT1(serial_clk), .LOCK(locked), .CLKFB(1'b0),
                  .RESET(1'b0), .PLLPWD(1'b0), .RESET_I(1'b0), .RESET_O(1'b0),
                  .FBDSEL(6'b0), .IDSEL(6'b0), .MDSEL(7'b0), .MDSEL_FRAC(3'b0),
@@ -24,9 +25,10 @@ module acg720_scope(
     defparam hdmi_pll.FCLKIN = "50";
     defparam hdmi_pll.IDIV_SEL = 1;
     defparam hdmi_pll.FBDIV_SEL = 1;
-    defparam hdmi_pll.MDIV_SEL = 33;
-    defparam hdmi_pll.ODIV0_SEL = 50;
-    defparam hdmi_pll.ODIV1_SEL = 10;
+    defparam hdmi_pll.MDIV_SEL = 25;
+    defparam hdmi_pll.MDIV_FRAC_SEL = 1;
+    defparam hdmi_pll.ODIV0_SEL = 25;
+    defparam hdmi_pll.ODIV1_SEL = 5;
     defparam hdmi_pll.CLKOUT0_EN = "TRUE";
     defparam hdmi_pll.CLKOUT1_EN = "TRUE";
     defparam hdmi_pll.CLKFB_SEL = "INTERNAL";
@@ -118,20 +120,29 @@ module acg720_scope(
     wire active, hs, vs, video_de, video_hs, video_vs;
     wire [23:0] rgb;
     scope_video_timing timing(pclk, pixel_ready, x, y, active, hs, vs, blank_start);
-    wire [13:0] x_scaled = {x, 3'b0} / 14'd5;
-    wire [9:0] y_scaled = y + (y >> 1);
-    scope_video_view screen(pclk, pixel_ready, active, hs, vs, x_scaled[10:0], y_scaled, display_sample,
+    scope_video_view screen(pclk, pixel_ready, active, hs, vs, x, y, display_sample,
                             displayed[44], displayed[1], displayed[2] && !displayed[45], displayed[3], displayed[5:4],
                             displayed[25:6], displayed[43:35], display_column, video_de, video_hs, video_vs, rgb);
     wire [9:0] blue, green, red;
     scope_tmds_encode blue_encoder(pclk, pixel_ready, video_de, rgb[7:0], {video_vs, video_hs}, blue);
     scope_tmds_encode green_encoder(pclk, pixel_ready, video_de, rgb[15:8], 2'b0, green);
     scope_tmds_encode red_encoder(pclk, pixel_ready, video_de, rgb[23:16], 2'b0, red);
-    reg [2:0] serial_phase = 0;
-    always @(posedge serial_clk) serial_phase <= serial_phase == 4 ? 3'd0 : serial_phase + 1'b1;
-    wire load_symbol = serial_phase == 4;
+    // Publish each symbol between rising DDR edges. The related clocks
+    // otherwise share a rising edge at which the serializer can sample it.
+    reg [9:0] blue_word = 10'b1101010100;
+    reg [9:0] green_word = 10'b1101010100;
+    reg [9:0] red_word = 10'b1101010100;
+    always @(negedge pclk) begin
+        blue_word <= blue;
+        green_word <= green;
+        red_word <= red;
+    end
+    // Keep symbol loading to a register output in the 251.25 MHz domain.
+    reg [4:0] serial_phase = 5'b00001;
+    always @(posedge serial_clk) serial_phase <= {serial_phase[3:0], serial_phase[4]};
+    wire load_symbol = serial_phase[4];
     scope_tmds_output hclk(serial_clk, load_symbol, 10'b1111100000, tmds_clk_p, tmds_clk_n);
-    scope_tmds_output hblue(serial_clk, load_symbol, blue, tmds_data_p[0], tmds_data_n[0]);
-    scope_tmds_output hgreen(serial_clk, load_symbol, green, tmds_data_p[1], tmds_data_n[1]);
-    scope_tmds_output hred(serial_clk, load_symbol, red, tmds_data_p[2], tmds_data_n[2]);
+    scope_tmds_output hblue(serial_clk, load_symbol, blue_word, tmds_data_p[0], tmds_data_n[0]);
+    scope_tmds_output hgreen(serial_clk, load_symbol, green_word, tmds_data_p[1], tmds_data_n[1]);
+    scope_tmds_output hred(serial_clk, load_symbol, red_word, tmds_data_p[2], tmds_data_n[2]);
 endmodule

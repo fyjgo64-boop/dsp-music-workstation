@@ -41,7 +41,7 @@ py -3.13 -m venv .venv
 
 ## ACG720 HDMI1 实板
 
-Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 RTL 在板上生成波形、做低通和触发采集，并以 800×480 时序从 HDMI1 渲染两条波形和触发位置。显示输出走 DDR 发送，J2 串口回传其余控制与两路采样。电脑工作站使用「实时仪器 → ACG720 · FPGA」。
+Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 RTL 在板上生成波形、做低通和触发采集。HDMI1 使用这块 7 英寸屏的 EDID 首选时序，以 1024×600、50.25 MHz 像素时钟、约 59.82 Hz 刷新率渲染双通道波形和触发位置。显示输出走 DDR 发送，J2 串口回传控制与两路采样。电脑工作站使用「实时仪器 → ACG720 · FPGA」。
 
 ```powershell
 .\scripts\build_fpga.ps1 -GowinShell 'C:\Gowin\IDE\bin\gw_sh.exe'
