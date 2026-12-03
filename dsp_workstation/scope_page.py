@@ -198,9 +198,15 @@ class ScopePage(QWidget):
     def _scan(self):
         selected = self.port.currentData()
         self.port.clear()
+        usb_uart = None
         for device, description in ports():
             self.port.addItem(f'{device} · {description}', device)
-        self.port.setCurrentIndex(max(0, self.port.findData(selected)))
+            if usb_uart is None and any(chip in description.lower() for chip in ('ch340', 'ch341')):
+                usb_uart = device
+        index = self.port.findData(selected)
+        if index < 0:
+            index = self.port.findData(usb_uart)
+        self.port.setCurrentIndex(max(0, index))
 
     def _select_backend(self):
         physical = self.backend.currentData() == 'fpga'
@@ -210,6 +216,7 @@ class ScopePage(QWidget):
     def board_mode(self):
         if self.stream is not None:
             self.close_stream()
+        self._scan()
         self.backend.setCurrentIndex(self.backend.findData('fpga'))
 
     def settings(self):

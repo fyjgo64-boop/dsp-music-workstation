@@ -38,6 +38,10 @@ class MatlabScope:
         try:
             self._wait_ready()
             self.socket = socket.create_connection(('127.0.0.1', local_port), timeout=2)
+            # Requests are smaller than a TCP segment and are followed by a
+            # blocking receive. Send them promptly through the SSH tunnel.
+            self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.socket.settimeout(5)
         except BaseException:
             self.__exit__(None, None, None)
             raise
