@@ -1,10 +1,10 @@
 import math
 
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
 
 from .dsp import prepare_program
+from .sound_io import AudioDeviceError, audio_api, audio_operation
 
 
 def load_program(path, low_hz, high_hz, order=1024, window='hamming', *, adjust_crossover=False, processing=None):
@@ -125,22 +125,24 @@ class AudioPlayer:
         if self.position >= len(self.program.dry):
             self.position = 0
             self.monitor = MonitorBuffer(4096, 2 * self.program.dry.shape[1])
-        if self.stream is None:
-            self.stream = sd.OutputStream(samplerate=self.program.sample_rate,
-                                          channels=self.program.dry.shape[1],
-                                          dtype='float32', blocksize=self.blocksize,
-                                          callback=self._callback)
-        elif not self.stream.stopped:
-            self.stream.stop()
         try:
-            self.stream.start()
-        except sd.PortAudioError:
+            with audio_operation() as sd:
+                if self.stream is None:
+                    self.stream = sd.OutputStream(samplerate=self.program.sample_rate,
+                                                  channels=self.program.dry.shape[1],
+                                                  dtype='float32', blocksize=self.blocksize,
+                                                  callback=self._callback)
+                elif not self.stream.stopped:
+                    self.stream.stop()
+                self.stream.start()
+        except AudioDeviceError:
             self.close()
             raise
 
     def pause(self):
         if self.active:
-            self.stream.stop()
+            with audio_operation():
+                self.stream.stop()
 
     def rewind(self):
         self.pause()
@@ -149,15 +151,18 @@ class AudioPlayer:
 
     def close(self):
         if self.stream is not None:
-            self.stream.close()
-            self.stream = None
+            try:
+                with audio_operation():
+                    self.stream.close()
+            finally:
+                self.stream = None
 
     def _callback(self, outdata, frames, time_info, status):
         if status.output_underflow:
             self.underruns += 1
         self.render(outdata)
         if self.position >= len(self.program.dry):
-            raise sd.CallbackStop
+            raise audio_api().CallbackStop
 
     def render(self, outdata):
         outdata.fill(0)

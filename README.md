@@ -1,6 +1,6 @@
 # DSP 音乐工作站
 
-Windows 上的 PySide6 工作站，沿用 SpectraLab 初版的实时调音与分析布局，支持多轨音乐制作、基础 DSP 实验以及 C++、原生 CUDA、远端 MATLAB 和 ACG720 实时仪器。
+Windows 上的 PySide6 工作站，沿用 SpectraLab 初版的实时调音与分析布局，支持多轨音乐制作、基础 DSP 实验，以及 C++、原生 CUDA、本机 MATLAB 和 ACG720 四种计算后端。
 
 界面采用 Qt 软件绘制，页头和导航使用非线性过渡。C++、本机 MATLAB 和 ACG720 控制端可在没有独立显卡的 PC 上运行。
 
@@ -31,7 +31,7 @@ py -3.13 -m venv .venv
 - **基础 DSP 实验**连续采集常规三音、近频双音、混叠示例或 XeLaTeX 公式信号，实时显示滤波前后波形和频谱。长窗、实采和补零频谱取自同一采样时间线。
 - **音乐音效**支持 WAV、立体声样例和 XeLaTeX 波形。后台完成对齐分频，播放时实时调整增益、独听和静音。输入与监听输出波形来自同一段播放数据。
 - **多后端对比**使用同一组双声道 FIR 数据测量 C++、本机 MATLAB、CUDA 和 FPGA，可用 SciPy 作为参考。表格显示数值误差、重复计算中位数和总耗时，波形按采样时钟回放实际对照结果。
-- **FPGA 控制台**支持 ACG720 模拟板与参考固件。J2 USB-UART 使用 230400 8N1，命令和状态帧按 CRC16 及序号核对。界面提供固件的板载信号源、两档采样率、两组预置三音、观测档位和板载窗。调试使用仿真或 SRAM 加载，Flash 烧写留到交付阶段。
+- **FPGA 控制台**支持 ACG720 模拟板与原参考固件。参考固件的 J2 USB-UART 使用 230400 8N1，界面提供两档采样率、两组预置三音和观测档位。使用本工作站的 Flash 固件时，在左侧「计算后端」选择「ACG720 · FPGA」，然后在「实时仪器」连接 J2 对应的 COM 口。
 
 ## XeLaTeX 数学公式
 
@@ -70,7 +70,7 @@ FPGA 音频与仪器共用 J2 USB 串口。此版本使用 2,000,000 baud，PC �
 
 工作站通过 SCP 交换 MAT 文件，通过 SSH 编码命令运行 MATLAB。每次任务有独立的远端目录，MATLAB 以 `-wait -batch` 启动，纯计算计时由 MATLAB 端返回。[MathWorks Windows 启动选项](https://www.mathworks.com/help/matlab/ref/matlabwindows.html)
 
-实时仪器使用同一配置连接 `matlab/run_scope_stream.m`。MATLAB 一次启动后持续接收发生器参数或每批 1024 个公式样点。滤波结果通过 SSH 转发的本地回环套接字返回。
+本机 MATLAB 实时仪器运行 `matlab/run_scope_stream.m`。MATLAB 一次启动后持续接收发生器参数或每批 1024 个公式样点，计算结果通过本机回环返回。
 
 | 请求字段 | 含义 |
 | --- | --- |
@@ -87,4 +87,4 @@ FPGA 音频与仪器共用 J2 USB 串口。此版本使用 2,000,000 baud，PC �
 .\scripts\build_windows.ps1
 ```
 
-发布产物在 `dist/DSPWorkstation`。解压发布包后打开 `DSPWorkstation.exe`。使用 `-IncludeCuda` 生成带 CUDA 后端的版本。远端 MATLAB 使用另一台电脑上的 MATLAB 安装和当前电脑的 SSH 配置。
+发布产物在 `dist/DSPWorkstation`。解压发布包后打开 `DSPWorkstation.exe`，保持同目录的 `_internal` 和 `matlab` 文件夹完整。使用 `-IncludeCuda` 生成带 CUDA 后端的版本。换电脑后按需要选择本机 MATLAB，或把 ACG720 的 J2 USB 串口接到该电脑并选择 FPGA。

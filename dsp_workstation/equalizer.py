@@ -5,12 +5,12 @@ from pathlib import Path
 from threading import Event, Thread
 
 import numpy as np
-import sounddevice as sd
 import soundfile as sf
 from scipy import signal
 
 from .audio import AudioPlayer, MonitorBuffer
 from .dsp import AudioProgram
+from .sound_io import audio_api
 from .studio_model import identifier
 
 
@@ -226,7 +226,7 @@ class EqualizerPlayer(AudioPlayer):
             self.underruns += 1
         outdata.fill(0)
         if self.error:
-            raise sd.CallbackAbort
+            raise audio_api().CallbackAbort
         try:
             wet = self.prepared.popleft()
         except IndexError:
@@ -234,7 +234,7 @@ class EqualizerPlayer(AudioPlayer):
         dry = self.program.dry[self.position:self.position + len(wet)]
         self._listen_to(outdata, dry, wet)
         if self.position >= len(self.program.dry):
-            raise sd.CallbackStop
+            raise audio_api().CallbackStop
 
     def _listen_to(self, outdata, dry, wet):
         count = len(dry)

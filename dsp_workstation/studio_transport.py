@@ -4,9 +4,9 @@ from threading import Event, Thread
 from time import perf_counter
 
 import numpy as np
-import sounddevice as sd
 
 from .audio import MonitorBuffer
+from .sound_io import AudioDeviceError, audio_api, audio_operation
 from .studio_mix import Mixer, amplitude
 from .studio_model import Clip, identifier
 
@@ -188,6 +188,7 @@ class StudioTransport:
         record_tracks = tuple(track for track in tracks if record and track.armed)
         monitor_tracks = tuple(track for track in tracks if track.monitor and not track.mute)
         self.monitor = ()
+        sd = audio_api()
         try:
             if record_tracks or monitor_tracks:
                 available = int(sd.query_devices(device[0], 'input')['max_input_channels'])
@@ -207,6 +208,9 @@ class StudioTransport:
             self.worker = Thread(target=self._produce, args=(pool, record, processing), name='Studio render', daemon=True)
             self.worker.start()
             self.stream.start()
+        except sd.PortAudioError as error:
+            self.close()
+            raise AudioDeviceError(str(error)) from error
         except Exception:
             self.close()
             raise
@@ -322,7 +326,8 @@ class StudioTransport:
         self.wake.set()
         if self.stream is not None:
             try:
-                self.stream.close()
+                with audio_operation():
+                    self.stream.close()
             finally:
                 self.stream = None
         if self.worker is not None:

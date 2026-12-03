@@ -10,12 +10,12 @@ from PySide6.QtWidgets import (
     QInputDialog, QLabel, QListWidget, QMenu, QMessageBox, QProgressBar, QScrollArea,
     QSlider, QTabWidget, QVBoxLayout, QWidget,
 )
-import sounddevice as sd
 
 from .audio import formula_audio
 from .formula import EXAMPLE
 from .formula_dialog import FormulaDialog
 from .motion import MotionButton
+from .sound_io import AudioDeviceError, audio_operation
 from .studio_editors import EffectEditor, PianoEditor, buttons
 from .studio_export import export_audio, export_stems, stretch_clip
 from .studio_midi import MidiInput, MidiTake, midi_inputs
@@ -709,8 +709,15 @@ class StudioPage(QWidget):
         inputs, outputs = QComboBox(), QComboBox()
         inputs.addItem('系统默认', None)
         outputs.addItem('系统默认', None)
-        for index, device in enumerate(sd.query_devices()):
-            label = f'{device["name"]} · {sd.query_hostapis(device["hostapi"])["name"]}'
+        devices, interfaces = (), ()
+        try:
+            with audio_operation() as sd:
+                devices = sd.query_devices()
+                interfaces = sd.query_hostapis()
+        except AudioDeviceError as error:
+            layout.addWidget(status_label(str(error)))
+        for index, device in enumerate(devices):
+            label = f'{device["name"]} · {interfaces[device["hostapi"]]["name"]}'
             if device['max_input_channels']:
                 inputs.addItem(label, index)
             if device['max_output_channels'] >= 2:
@@ -766,7 +773,7 @@ class StudioPage(QWidget):
         try:
             self.transport.play(self.project, self.pool, device=self.devices, record=record,
                                 punch=self.punch, processing=route)
-        except (OSError, ValueError, sd.PortAudioError) as error:
+        except (OSError, ValueError, AudioDeviceError) as error:
             self.message.setText(f'音频设备打开失败。{error}')
             return
         self.play.setText('暂停')

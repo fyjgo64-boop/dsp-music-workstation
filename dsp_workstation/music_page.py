@@ -6,13 +6,13 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QSlider, QWidget,
 )
-from sounddevice import PortAudioError
 
 from .audio import AudioPlayer, demo_program, formula_audio, load_program
 from .dsp import WINDOWS, prepare_program, spectrum
 from .formula import EXAMPLE
 from .formula_dialog import FormulaDialog
 from .motion import MotionButton, PlaybackProgress
+from .sound_io import AudioDeviceError
 from .ui import (
     BLUE, CYAN, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label,
 )
@@ -163,7 +163,7 @@ class MusicPage(QWidget):
             options = self._parameters()
             if self.player is not None:
                 self.player.pause()
-        except (ValueError, PortAudioError) as error:
+        except (ValueError, AudioDeviceError) as error:
             self.status.setText(str(error))
             return
         self.status.setText("正在读取并计算三路分频…")
@@ -283,7 +283,7 @@ class MusicPage(QWidget):
             try:
                 self.player.start()
                 self.timer.start()
-            except (ValueError, PortAudioError, OSError) as error:
+            except (ValueError, AudioDeviceError, OSError) as error:
                 self.status.setText(f"无法打开音频输出。{error}")
         self._refresh_monitor()
 

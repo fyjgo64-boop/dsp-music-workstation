@@ -6,7 +6,6 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtWidgets import (
     QComboBox, QFileDialog, QHBoxLayout, QLabel, QProgressBar, QSlider, QVBoxLayout, QWidget,
 )
-import sounddevice as sd
 
 from .audio import demo_samples, formula_audio
 from .dsp import WINDOWS, magnitude_db
@@ -14,6 +13,7 @@ from .equalizer import CENTERS, EQ_ORDER, EQ_RATE, EqualizerPlayer, equalizer_pl
 from .formula import EXAMPLE
 from .formula_dialog import FormulaDialog
 from .motion import MotionButton
+from .sound_io import AudioDeviceError
 from .studio_model import MediaPool
 from .ui import CYAN, GOLD, JobRunner, chart, curve, page_layout, panel, status_label, toolbar
 
@@ -320,7 +320,7 @@ class ConsolePage(QWidget):
                 self.player.start()
                 self.timer.start()
                 self._update_monitor()
-            except (sd.PortAudioError, OSError) as error:
+            except (AudioDeviceError, OSError) as error:
                 self._error(str(error))
         else:
             self.stats.setText('处理后的 24-bit WAV 已导出。')
@@ -352,7 +352,7 @@ class ConsolePage(QWidget):
                         self.pending = 'play'
                     return
             self._update_monitor()
-        except (sd.PortAudioError, OSError) as error:
+        except (AudioDeviceError, OSError) as error:
             self._error(str(error))
 
     def _stop(self):
@@ -364,7 +364,7 @@ class ConsolePage(QWidget):
             self.player.seek(round(len(self.player.program.dry) * self.seek.value() / 10000))
             self.last_sequence = -1
             self._update_monitor()
-        except sd.PortAudioError as error:
+        except AudioDeviceError as error:
             self._error(str(error))
 
     @staticmethod
