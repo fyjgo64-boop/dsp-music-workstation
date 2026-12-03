@@ -2,6 +2,7 @@
 __pycache__/
 *.py[cod]
 *.pyd
+dsp_workstation/dsp_cuda.dll
 .build/
 dist/
 .matlab-ssh.json

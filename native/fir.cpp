@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
@@ -39,7 +40,31 @@ py::array_t<double> fir(const DoubleArray& samples, const DoubleArray& coefficie
     return out;
 }
 
+py::array_t<double> scope_block(int count, int waveform, double increment, double amplitude,
+                               double offset, double duty, double alpha, double phase, double state) {
+    auto out = py::array_t<double>({count, 2});
+    double* output = out.mutable_data();
+    py::gil_scoped_release unlocked;
+    for (int sample = 0; sample < count; ++sample) {
+        const double position = phase + sample * increment;
+        const double cycle = position - std::floor(position);
+        double raw;
+        switch (waveform) {
+            case 1: raw = cycle < duty ? 1.0 : -1.0; break;
+            case 2: raw = 1.0 - 4.0 * std::abs(cycle - 0.5); break;
+            case 3: raw = 2.0 * cycle - 1.0; break;
+            default: raw = std::sin(cycle * 6.283185307179586); break;
+        }
+        raw = std::clamp(raw * amplitude + offset, -1.0, 1.0);
+        state += alpha * (raw - state);
+        output[2 * sample] = raw;
+        output[2 * sample + 1] = state;
+    }
+    return out;
+}
+
 PYBIND11_MODULE(_fir_native, module) {
     module.doc() = "Native causal FIR with zero initial state";
     module.def("fir", &fir, py::arg("samples"), py::arg("coefficients"));
+    module.def("scope_block", &scope_block);
 }

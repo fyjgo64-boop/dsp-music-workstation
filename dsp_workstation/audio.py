@@ -15,7 +15,7 @@ def load_program(path, low_hz, high_hz, order=1024, window='hamming', *, adjust_
     return prepare_program(samples, fs, low_hz, high_hz, order, window)
 
 
-def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming'):
+def demo_samples():
     fs = 48000
     duration = 6
     time = np.arange(fs * duration) / fs
@@ -26,6 +26,11 @@ def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming'):
     high = 0.04 * pulse * np.sin(2 * np.pi * 5500 * time)
     samples = np.column_stack(((low + middle + high) * fade,
                                (low + middle - 0.6 * high) * fade))
+    return samples, fs
+
+
+def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming'):
+    samples, fs = demo_samples()
     return prepare_program(samples, fs, low_hz, high_hz, order, window)
 
 

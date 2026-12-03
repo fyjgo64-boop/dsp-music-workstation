@@ -1,19 +1,32 @@
 import numpy as np
 from scipy import signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QGridLayout, QHBoxLayout, QPushButton, QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QHBoxLayout,
+    QPlainTextEdit, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .dsp import WINDOWS, lowpass, magnitude_db, preview_waveform, spectrum, tones
-from .ui import BLUE, CYAN, GOLD, MUTED, VIOLET, chart, curve, decimal, integer, page_layout, panel, status_label
+from .formula import Formula
+from .motion import MotionButton
+from .ui import (
+    BLUE, CYAN, GOLD, MUTED, VIOLET, chart, curve, decimal, integer, page_layout, panel,
+    status_label, toolbar,
+)
 
 
 class LabPage(QWidget):
     def __init__(self):
         super().__init__()
+        self.formula_text = r'x(t)=A\sin(2\pi f t)+\frac{A}{3}\sin(6\pi f t)'
+        self.formula = None
+        self.formula_frequency = 400.0
+        self.formula_amplitude = 0.7
         layout = page_layout(self, "基础 DSP 实验台",
-                             "生成多频信号，对比实采与补零频谱，查看窗函数 FIR 的滤波结果。")
+                             "采样、频谱与窗函数 FIR")
+        action_bar, actions = toolbar()
+        layout.addWidget(action_bar)
         controls = QHBoxLayout()
+        controls.setSpacing(10)
         layout.addLayout(controls)
 
         source, source_layout = panel("采样与频率")
@@ -25,6 +38,8 @@ class LabPage(QWidget):
         frequency_row = QHBoxLayout()
         for widget in self.frequencies:
             widget.setToolTip("频率设为 0 时关闭该分量")
+            widget.setMinimumWidth(86)
+            widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             frequency_row.addWidget(widget)
         source_form.addRow("采样率", self.rate)
         source_form.addRow("三频", frequency_row)
@@ -53,25 +68,28 @@ class LabPage(QWidget):
         fir_form.addRow("阶数", self.order)
         controls.addWidget(fir, 2)
 
-        actions = QHBoxLayout()
-        layout.addLayout(actions)
         for caption, action in (
             ("常规三音", lambda: self._preset((400, 1000, 2500), 8000)),
             ("近频双音", lambda: self._preset((1000, 1030, 0), 8000)),
             ("混叠示例", lambda: self._preset((400, 1000, 2500), 4000)),
         ):
-            button = QPushButton(caption)
+            button = MotionButton(caption)
             button.clicked.connect(action)
             actions.addWidget(button)
+        formula = MotionButton('XeLaTeX 公式…')
+        formula.clicked.connect(self._formula_dialog)
+        actions.addWidget(formula)
         actions.addStretch()
-        refresh = QPushButton("计算并绘图")
-        refresh.setObjectName("action")
+        refresh = MotionButton("计算并绘图", primary=True)
         refresh.clicked.connect(self.refresh)
         actions.addWidget(refresh)
 
         graphs = QGridLayout()
-        graphs.setHorizontalSpacing(10)
-        graphs.setVerticalSpacing(10)
+        graphs.setHorizontalSpacing(12)
+        graphs.setVerticalSpacing(12)
+        for index in range(2):
+            graphs.setRowStretch(index, 1)
+            graphs.setColumnStretch(index, 1)
         layout.addLayout(graphs, stretch=1)
         wave = chart("输入与输出波形", "时间", "s", "振幅", legend=True)
         analysis = chart("滤波前后频谱", "频率", "Hz", "幅度", "dBFS", legend=True)
@@ -88,7 +106,9 @@ class LabPage(QWidget):
         self.longer = curve(self.resolution_plot, VIOLET, "延长至 FFT 点数")
         self.response = curve(response, CYAN)
         self.status = status_label()
-        layout.addWidget(self.status)
+        summary, summary_layout = toolbar()
+        summary_layout.addWidget(self.status)
+        layout.addWidget(summary)
 
         self.rate.valueChanged.connect(self._limit_cutoff)
         self.samples.valueChanged.connect(self.fft_points.setMinimum)
@@ -98,6 +118,7 @@ class LabPage(QWidget):
         self.cutoff.setMaximum(sample_rate / 2 - 0.1)
 
     def _preset(self, frequencies, rate):
+        self.formula = None
         self.rate.setValue(rate)
         for field, frequency in zip(self.frequencies, frequencies):
             field.setValue(frequency)
@@ -105,6 +126,44 @@ class LabPage(QWidget):
         self.fft_points.setValue(1024)
         self.cutoff.setValue(1300)
         self.refresh()
+
+    def _formula_dialog(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle('函数发生器 · XeLaTeX 数学公式')
+        dialog.resize(630, 360)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(status_label(r't 为秒，n 为样点，fs 为采样率。支持 \frac、\sin、\sqrt、\operatorname 和 cases 分段。'))
+        editor = QPlainTextEdit(self.formula_text)
+        editor.setAccessibleName('XeLaTeX 数学公式')
+        layout.addWidget(editor)
+        frequency = decimal(0.01, 96000, self.formula_frequency, digits=2, suffix=' Hz')
+        amplitude = decimal(0, 1000, self.formula_amplitude, digits=3)
+        form = QFormLayout()
+        form.addRow('基频 f', frequency)
+        form.addRow('幅值 A', amplitude)
+        layout.addLayout(form)
+        feedback = status_label()
+        layout.addWidget(feedback)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Apply | QDialogButtonBox.StandardButton.Cancel)
+        layout.addWidget(buttons)
+
+        def apply():
+            try:
+                parsed = Formula(editor.toPlainText())
+                time = np.arange(self.fft_points.value()) / self.rate.value()
+                parsed.samples(time, rate=self.rate.value(), frequency=frequency.value(), amplitude=amplitude.value())
+            except (ValueError, RecursionError) as error:
+                feedback.setText(str(error))
+                return
+            self.formula_text, self.formula = editor.toPlainText(), parsed
+            self.formula_frequency, self.formula_amplitude = frequency.value(), amplitude.value()
+            dialog.accept()
+            self.refresh()
+
+        buttons.button(QDialogButtonBox.StandardButton.Apply).setText('应用公式')
+        buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(apply)
+        buttons.rejected.connect(dialog.reject)
+        dialog.exec()
 
     def refresh(self):
         fs = self.rate.value()
@@ -115,11 +174,21 @@ class LabPage(QWidget):
             self.status.setText("请设置偶数阶 FIR。")
             return
         # Use the same reference phase at the center of both observation intervals.
-        _, x = tones(frequencies or [0], fs, n, centered=True)
-        _, extended = tones(frequencies or [0], fs, fft_points, centered=True)
-        if not frequencies:
-            x.fill(0)
-            extended.fill(0)
+        if self.formula is None:
+            _, x = tones(frequencies or [0], fs, n, centered=True)
+            _, extended = tones(frequencies or [0], fs, fft_points, centered=True)
+            if not frequencies:
+                x.fill(0)
+                extended.fill(0)
+        else:
+            try:
+                parameters = dict(rate=fs, frequency=self.formula_frequency, amplitude=self.formula_amplitude)
+                x = self.formula.samples(np.arange(n) / fs, **parameters)
+                extended = self.formula.samples(np.arange(fft_points) / fs, **parameters)
+            except ValueError as error:
+                self.status.setText(str(error))
+                return
+            frequencies = []
         h = lowpass(fs, self.cutoff.value(), order, self.window.currentData())
         y = signal.lfilter(h, [1.0], x)
         self.wave_in.setData(*preview_waveform(x[:, None], fs))

@@ -4,14 +4,17 @@ import numpy as np
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
-    QProgressBar, QPushButton, QSlider, QWidget,
+    QSlider, QWidget,
 )
 import pyqtgraph as pg
 from sounddevice import PortAudioError
 
 from .audio import AudioPlayer, demo_program, load_program
 from .dsp import WINDOWS, prepare_program, preview_waveform, spectrum
-from .ui import BLUE, CYAN, GOLD, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label
+from .motion import MotionButton, PlaybackProgress
+from .ui import (
+    BLUE, CYAN, GOLD, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label,
+)
 
 
 def _clock(seconds):
@@ -31,39 +34,44 @@ class MusicPage(QWidget):
         self.jobs.busy_changed.connect(self._enable_controls)
 
         layout = page_layout(self, "音乐音效站",
-                             "三路互补 FIR 分频，播放时可实时调节各频段，并切换原声试听。")
+                             "三路互补 FIR · 实时混音与原声试听")
+        transport, transport_layout = panel(None)
+        layout.addWidget(transport)
+        track_row = QHBoxLayout()
+        self.track = status_label()
+        self.track.setObjectName("trackName")
+        self.playback_time = QLabel("00:00 / 00:00")
+        self.playback_time.setObjectName("number")
+        track_row.addWidget(self.track, stretch=1)
+        track_row.addWidget(self.playback_time)
+        transport_layout.addLayout(track_row)
+        self.progress = PlaybackProgress()
+        transport_layout.addWidget(self.progress)
         playback = QHBoxLayout()
-        layout.addLayout(playback)
-        self.open_button = QPushButton("打开 WAV")
+        transport_layout.addLayout(playback)
+        self.open_button = MotionButton("打开 WAV")
         self.open_button.clicked.connect(self._open_file)
-        self.demo_button = QPushButton("加载试听样例")
+        self.demo_button = MotionButton("加载试听样例")
         self.demo_button.clicked.connect(self._load_demo)
-        self.play_button = QPushButton("播放")
-        self.play_button.setObjectName("action")
+        self.play_button = MotionButton("播放", primary=True)
         self.play_button.clicked.connect(self._toggle_play)
-        self.rewind_button = QPushButton("回到开头")
+        self.rewind_button = MotionButton("回到开头")
         self.rewind_button.clicked.connect(self._rewind)
-        self.bypass = QPushButton("原声 A/B")
+        self.bypass = MotionButton("原声 A/B")
         self.bypass.setCheckable(True)
         self.bypass.toggled.connect(self._update_gains)
-        for button in (self.open_button, self.demo_button, self.play_button,
-                       self.rewind_button, self.bypass):
+        for button in (self.play_button, self.rewind_button, self.bypass):
             playback.addWidget(button)
         playback.addStretch()
-        self.track = status_label()
-        playback.addWidget(self.track, stretch=2)
-
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 1000)
-        self.progress.setTextVisible(False)
-        self.progress.setMaximumHeight(7)
-        layout.addWidget(self.progress)
+        playback.addWidget(self.open_button)
+        playback.addWidget(self.demo_button)
 
         work_area = QHBoxLayout()
+        work_area.setSpacing(12)
         layout.addLayout(work_area, stretch=1)
         mixing, mixing_layout = panel("分频与混音")
-        mixing.setMinimumWidth(305)
-        mixing.setMaximumWidth(370)
+        mixing.setMinimumWidth(300)
+        mixing.setMaximumWidth(340)
         settings = QFormLayout()
         mixing_layout.addLayout(settings)
         self.low = decimal(1, 100000, 250, step=25, suffix=" Hz")
@@ -76,7 +84,7 @@ class MusicPage(QWidget):
         settings.addRow("中 / 高分频点", self.high)
         settings.addRow("FIR 阶数", self.order)
         settings.addRow("窗函数", self.window)
-        self.apply_button = QPushButton("重新分频")
+        self.apply_button = MotionButton("重新分频")
         self.apply_button.clicked.connect(self._rebuild)
         mixing_layout.addWidget(self.apply_button)
         self.solo = QComboBox()
@@ -100,6 +108,7 @@ class MusicPage(QWidget):
             row.addWidget(slider, stretch=1)
             self.gains.append(slider)
             reading = QLabel("+0.0 dB")
+            reading.setObjectName("number")
             reading.setMinimumWidth(63)
             row.addWidget(reading)
             self.values.append(reading)
@@ -109,13 +118,12 @@ class MusicPage(QWidget):
                 row.addWidget(mute)
                 self.mutes.append(mute)
             mixing_layout.addLayout(row)
-        reset = QPushButton("增益归零")
+        reset = MotionButton("增益归零")
         reset.clicked.connect(self._reset_gains)
         mixing_layout.addWidget(reset)
         mixing_layout.addStretch()
-        work_area.addWidget(mixing)
 
-        charts, charts_layout = panel("信号监看")
+        charts, charts_layout = panel(None)
         wave = chart("原始音频", "时间", "s", "振幅")
         self.wave_line = curve(wave, BLUE)
         self.cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen(GOLD, width=1.4))
@@ -126,6 +134,7 @@ class MusicPage(QWidget):
         charts_layout.addWidget(wave, stretch=1)
         charts_layout.addWidget(self.output_plot, stretch=1)
         work_area.addWidget(charts, stretch=1)
+        work_area.addWidget(mixing)
         self.status = status_label()
         layout.addWidget(self.status)
 
@@ -255,14 +264,14 @@ class MusicPage(QWidget):
 
     def _refresh_monitor(self):
         player = self.player
-        if player is None:
+        if player is None or not self.isVisible():
             return
         frames = len(player.program.dry)
         fs = player.program.sample_rate
         self.play_button.setText("暂停" if player.active else "播放")
         self.cursor.setValue(player.position / fs)
         self.progress.setValue(round(player.position * 1000 / frames))
-        self.progress.setToolTip(f"{_clock(player.position / fs)} / {_clock(frames / fs)}")
+        self.playback_time.setText(f"{_clock(player.position / fs)} / {_clock(frames / fs)}")
         sequence = player.monitor.sequence
         if sequence != self._monitor_sequence:
             recent = player.monitor.snapshot()

@@ -101,53 +101,11 @@ def cpu_benchmark(case, key, repeats):
 
 
 def cuda_benchmark(case, repeats):
-    try:
-        import cupy as cp
-    except (ImportError, OSError) as error:
-        raise RuntimeError('CUDA 探索项需要可用的 CuPy 和 CUDA 运行库') from error
+    from .native_cuda import device_name, fir
 
-    # Use one CUDA thread per output sample and channel. The kernel has no header
-    # dependencies, so NVRTC can compile it from a Unicode project directory.
-    kernel = cp.RawKernel(r'''
-    extern "C" __global__
-    void fir(const double* x, const double* h, double* y,
-             long long frames, int channels, int taps) {
-        const long long index = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-        if (index >= frames * channels) return;
-        const long long frame = index / channels;
-        const int active = frame + 1 < taps ? (int)(frame + 1) : taps;
-        double result = 0.0;
-        for (int tap = 0; tap < active; ++tap) {
-            result += h[tap] * x[index - (long long)tap * channels];
-        }
-        y[index] = result;
-    }
-    ''', 'fir')
-
-    gpu = cp.cuda.Device()
-    gpu.use()
-    name = cp.cuda.runtime.getDeviceProperties(gpu.id)['name']
-    if isinstance(name, bytes):
-        name = name.decode(errors='replace')
-
-    x = cp.asarray(case.x)
-    h = cp.asarray(case.h)
-    y = cp.empty_like(x)
-    threads = 256
-    grid = ((x.size + threads - 1) // threads,)
-    arguments = (x, h, y, np.int64(x.shape[0]), np.int32(x.shape[1]), np.int32(h.size))
-    kernel(grid, (threads,), arguments)
-    gpu.synchronize()
-    measures = []
-    start = cp.cuda.Event()
-    end = cp.cuda.Event()
-    for _ in range(repeats):
-        start.record()
-        kernel(grid, (threads,), arguments)
-        end.record()
-        end.synchronize()
-        measures.append(float(cp.cuda.get_elapsed_time(start, end)))
-    return BackendResult(cp.asnumpy(y), tuple(measures), None, str(name), '并行直接 FIR')
+    name = device_name()
+    y, measurements = fir(case.x, case.h, repeats)
+    return BackendResult(y, measurements, None, name, '原生 CUDA 并行 FIR')
 
 
 def matlab_request(case, repeats=5):

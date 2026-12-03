@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+  <Template>FPGA</Template>
+  <Version>5</Version>
+  <Device name="GW5AT-138B" pn="GW5AT-LV138PG484AC1/I0">gw5at138b-012</Device>
+  <FileList>
+    <File path="src/acg720_scope.v" type="file.verilog" enable="1"/>
+    <File path="src/scope_sample.v" type="file.verilog" enable="1"/>
+    <File path="src/scope_trigger.v" type="file.verilog" enable="1"/>
+    <File path="src/scope_uart.v" type="file.verilog" enable="1"/>
+    <File path="src/scope_video.v" type="file.verilog" enable="1"/>
+    <File path="src/tmds.v" type="file.verilog" enable="1"/>
+    <File path="src/acg720_scope.cst" type="file.cst" enable="1"/>
+    <File path="src/acg720_scope.sdc" type="file.sdc" enable="1"/>
+  </FileList>
+</Project>

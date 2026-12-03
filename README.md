@@ -1,6 +1,6 @@
 # DSP 音乐工作站
 
-Windows 上的 PySide6 工作站，包含基础 DSP 实验、音乐分频试听、多后端 FIR 对比和 ACG720 控制台。
+Windows 上的 PySide6 工作站，沿用 SpectraLab 初版的实时调音与分析布局，支持多轨音乐制作、基础 DSP 实验以及 C++、原生 CUDA、远端 MATLAB 和 ACG720 实时仪器。
 
 ## 从源码启动
 
@@ -13,24 +13,50 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe main.py
 ```
 
-带 NVIDIA GPU 的主机可以为对应的 CUDA 版本安装 CuPy。例如本机的 CUDA 12 使用下列命令。[CuPy 安装说明](https://docs.cupy.dev/en/stable/install.html)
+带 NVIDIA GPU 的主机可使用系统 CUDA Toolkit 编译原生 `.cu` 库。使用 CUDA Toolkit 12.4 和 MSVC 14.44 的开发环境可用 `-AllowNewMSVC`。GPU 库随 Windows CUDA 版发布，运行时需要 NVIDIA 驱动。[NVIDIA Windows 安装文档](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/)
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install cupy-cuda12x
+.\scripts\build_cuda.ps1
 ```
 
 ## 页面
 
-- **基础 DSP 实验**支持常规三音、近频双音和混叠示例。近频示例对比 128 个实采点、相同记录补零到 1024 点、以及 1024 个实采点。可以调整截止频率、阶数和 FIR 窗函数，并查看滤波前后的波形和频谱。
+- **数字调音台**按 SpectraLab 初版提供 80 Hz 至 12 kHz 六段推子、均衡预设、IIR 峰值均衡、1025 抽头线性相位 FIR、A/B 试听、WAV 导出、时域、4096 点 FFT、瀑布图和输入输出 RMS。FIR 文件试听补偿 512 样点群时延，调整系数时对处理信号交叉淡化。
+- **音乐工作室**支持音频与 MIDI 多轨编曲，片段拖拽、分割、修剪、淡化、循环、录音 Take、钢琴卷帘、节拍器、增益与声像自动化、总线和发送、内置效果链及 VST3 效果器加载。工程文件 `.dspproj` 与同名 `.media` 文件夹一起移动。导出支持分轨 WAV、混音 WAV/FLAC、Standard MIDI，以及通过 FFmpeg 按目标 LUFS 制作母带。
+- **实时仪器**使用统一的 50 kSa/s 信号发生器和双通道采集。触发源可选 CH A 和 CH B，支持边沿、窗口、正负脉宽和矮脉冲，可调迟滞、触发释抑和预触发位置。自动、正常、单次与自由扫描对应不同采集行为，CSV 中的触发点为时间零。
+- **基础 DSP 实验**支持常规三音、近频双音、混叠和 XeLaTeX 数学公式。近频示例对比实采、补零与延长观测，四张图展示滤波前后波形、频谱和滤波器响应。
 - **音乐音效**支持 WAV 和内置立体声样例。后台预先完成对齐分频，播放时实时调整增益、独听和静音，原声 A/B 与处理信号同一时钟播放。
 - **多后端对比**在相同双精度双声道 FIR 任务上测量 SciPy、C++、远端 MATLAB 和 CUDA。表格同时显示数值误差、重复计算中位数和总耗时。
 - **FPGA 控制台**支持 ACG720 模拟板与参考固件。J2 USB-UART 使用 230400 8N1，命令和状态帧按 CRC16 及序号核对。界面提供固件的板载信号源、两档采样率、两组预置三音、观测档位和板载窗。调试使用仿真或 SRAM 加载，Flash 烧写留到交付阶段。
+
+## XeLaTeX 数学公式
+
+在「DSP 实验」打开「XeLaTeX 公式」，输入数学表达式。`t` 是从零开始的秒数，`n` 是样点序号，`fs` 是采样率。`A`、`f` 分别使用对话框设置的幅值和基频。
+
+```latex
+\[x(t)=A\sin(2\pi f t)+\frac{A}{3}\sin(6\pi f t)\]
+```
+
+支持 `\frac`、幂、数学函数、隐式乘法和 `cases` 分段。应用在本机解析数学表达式并直接生成实数数组。
+
+## ACG720 HDMI1 实板
+
+Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 RTL 在板上生成波形、做低通和触发采集，并以 800×480 时序从 HDMI1 渲染两条波形和触发位置。显示输出走 DDR 发送，J2 串口回传其余控制与两路采样。电脑工作站使用「实时仪器 → ACG720 · FPGA」。
+
+```powershell
+.\scripts\build_fpga.ps1 -GowinShell 'C:\Gowin\IDE\bin\gw_sh.exe'
+.\scripts\load_fpga_sram.ps1 -Programmer 'C:\Gowin\Programmer\bin\programmer_cli.exe'
+```
+
+默认加载目标为 SRAM，断电后开发板重新从 Flash 启动。数字输入为板上 DDS，CH B 展示本机板上低通输出。J2 每帧回传板上 512 列中的 128 个点，时轴按回传点间距显示。基础原型设计参考 Logic Pro、Ableton Live 和 REAPER 的通用录音、编曲和混音流程。[Logic Pro 用户指南](https://support.apple.com/guide/logicpro/welcome-lgcpe355f8be/mac) · [Ableton Live 工作流](https://www.ableton.com/en/live-manual/12/live-concepts/) · [REAPER 功能](https://www.reaper.fm/about.php)
 
 ## MATLAB 联调
 
 远端 Windows 项目中放置 DSH 提供的 `matlab/run_fir_job.m`。在多后端页面的 **MATLAB 连接设置** 中填写 SSH 登录地址、远端项目目录和可执行文件。按本机 OpenSSH 配置填写私钥路径、主机密钥记录和主机密钥别名。设置保存在本机 `.matlab-ssh.json`，也可通过 `--matlab-config` 指定路径。
 
 工作站通过 SCP 交换 MAT 文件，通过 SSH 编码命令运行 MATLAB。每次任务有独立的远端目录，MATLAB 以 `-wait -batch` 启动，纯计算计时由 MATLAB 端返回。[MathWorks Windows 启动选项](https://www.mathworks.com/help/matlab/ref/matlabwindows.html)
+
+实时仪器使用同一配置连接 `matlab/run_scope_stream.m`。MATLAB 一次启动后连续接收 1024 点数据块的发生器参数，采样结果通过 SSH 转发的本地回环套接字返回。
 
 | 请求字段 | 含义 |
 | --- | --- |

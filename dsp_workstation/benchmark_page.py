@@ -2,16 +2,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
+    QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
 from .backends import benchmark_case, load_matlab_file, matlab_request, native_status, run_benchmark
 from .dsp import preview_waveform
 from .matlab_ssh import MatlabEndpoint
-from .ui import CYAN, MUTED, JobRunner, chart, curve, decimal, integer, page_layout, status_label
+from .motion import MotionButton
+from .ui import CYAN, MUTED, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label, toolbar
 
 
 BACKENDS = (("SciPy", "scipy"), ("C++", "cpp"), ("MATLAB · SSH", "matlab"), ("CUDA", "cuda"))
@@ -55,7 +57,7 @@ class EndpointDialog(QDialog):
     def _browse_row(self, field, title):
         row = QHBoxLayout()
         row.addWidget(field)
-        choose = QPushButton("浏览")
+        choose = MotionButton("浏览")
         choose.clicked.connect(lambda: self._choose_file(field, title))
         row.addWidget(choose)
         return row
@@ -97,10 +99,10 @@ class BenchmarkPage(QWidget):
         self.jobs.succeeded.connect(self._completed)
         self.jobs.failed.connect(self._failed)
         self.jobs.busy_changed.connect(self._controls_enabled)
-        layout = page_layout(self, "多后端性能对比", "以同一组双精度双声道 FIR 输入核对结果，再比较计时。")
+        layout = page_layout(self, "多后端性能对比", "同一组双精度双声道 FIR 的结果校验与计时")
 
-        controls = QHBoxLayout()
-        layout.addLayout(controls)
+        control_bar, controls = toolbar()
+        layout.addWidget(control_bar)
         self.backends = QComboBox()
         for name, key in BACKENDS:
             self.backends.addItem(name, key)
@@ -113,18 +115,17 @@ class BenchmarkPage(QWidget):
             controls.addWidget(QLabel(label))
             controls.addWidget(widget)
         controls.addStretch()
-        self.run_button = QPushButton("运行对比")
-        self.run_button.setObjectName("action")
+        self.run_button = MotionButton("运行对比", primary=True)
         self.run_button.clicked.connect(self._run)
         controls.addWidget(self.run_button)
 
-        remote = QHBoxLayout()
-        layout.addLayout(remote)
-        self.config_button = QPushButton("MATLAB 连接设置")
+        remote_bar, remote = toolbar()
+        layout.addWidget(remote_bar)
+        self.config_button = MotionButton("MATLAB 连接设置")
         self.config_button.clicked.connect(self._configure)
-        self.export_button = QPushButton("导出 MAT 请求")
+        self.export_button = MotionButton("导出 MAT 请求")
         self.export_button.clicked.connect(self._export)
-        self.import_button = QPushButton("导入 MAT 结果")
+        self.import_button = MotionButton("导入 MAT 结果")
         self.import_button.clicked.connect(self._import)
         for button in (self.config_button, self.export_button, self.import_button):
             remote.addWidget(button)
@@ -138,12 +139,19 @@ class BenchmarkPage(QWidget):
         self.table.horizontalHeader().setMinimumSectionSize(105)
         for column in (0, 2, 3, 4, 5):
             self.table.horizontalHeader().setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        for column in (2, 3, 4):
+            self.table.horizontalHeaderItem(column).setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.setAlternatingRowColors(True)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setMinimumHeight(158)
-        self.table.setMaximumHeight(190)
-        layout.addWidget(self.table)
+        self.table.setMinimumHeight(165)
+        self.table.setMaximumHeight(180)
+        results, results_layout = panel(None)
+        results_layout.addWidget(self.table)
+        layout.addWidget(results)
         self._reset_results()
 
         plot = chart("通道 1 · FIR 输出对照", "时间", "s", "振幅", legend=True)
@@ -185,7 +193,7 @@ class BenchmarkPage(QWidget):
     def _reset_results(self, *_):
         for row, (name, _) in enumerate(BACKENDS):
             for column, value in enumerate((name, "—", "—", "—", "—", "待运行")):
-                self.table.setItem(row, column, QTableWidgetItem(value))
+                self._set_cell(row, column, value)
         if hasattr(self, "reference_line"):
             self.reference_line.setData([], [])
             self.result_line.setData([], [])
@@ -247,6 +255,13 @@ class BenchmarkPage(QWidget):
                        self.config_button, self.export_button, self.import_button):
             widget.setEnabled(not busy)
 
+    def _set_cell(self, row, column, value):
+        item = QTableWidgetItem(value)
+        if column in (2, 3, 4):
+            item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        item.setToolTip(value)
+        self.table.setItem(row, column, item)
+
     def _completed(self, checked):
         row = [backend for _, backend in BACKENDS].index(checked.key)
         result = checked.result
@@ -256,9 +271,7 @@ class BenchmarkPage(QWidget):
         result_values = (f"{result.device} · {result.algorithm}", f"{result.median_ms:.3f}",
                          elapsed, f"{error:.3g}", "一致" if matched else "偏差超出容差")
         for column, value in enumerate(result_values, 1):
-            item = QTableWidgetItem(value)
-            item.setToolTip(value)
-            self.table.setItem(row, column, item)
+            self._set_cell(row, column, value)
         self.table.selectRow(row)
         shown = min(len(result.y), round(checked.sample_rate * 0.04))
         self.reference_line.setData(*preview_waveform(checked.reference[:shown], checked.sample_rate))

@@ -1,9 +1,11 @@
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
-    QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QWidget,
+    QComboBox, QFormLayout, QHBoxLayout, QWidget,
 )
 
+from .motion import MotionButton
 from .uart import BAUD_RATE, BoardLink, Profile, ports
-from .ui import JobRunner, page_layout, panel, status_label
+from .ui import JobRunner, page_layout, panel, status_label, toolbar
 
 
 OBSERVATIONS = (
@@ -13,6 +15,8 @@ OBSERVATIONS = (
 
 
 class FpgaPage(QWidget):
+    realtime_requested = Signal()
+
     def __init__(self):
         super().__init__()
         self.link = None
@@ -21,25 +25,27 @@ class FpgaPage(QWidget):
         self.jobs.failed.connect(self._failed)
         self.jobs.busy_changed.connect(self._controls)
         layout = page_layout(self, "FPGA 控制台",
-                             "通过 J2 USB-UART 控制 ACG720 的信号档位、采样率和板载 FIR 窗。")
-        connection = QHBoxLayout()
-        layout.addLayout(connection)
+                             "ACG720 参考固件 · J2 USB-UART 参数与状态回执")
+        connection_bar, connection = toolbar()
+        layout.addWidget(connection_bar)
         self.device = QComboBox()
-        self.refresh_ports = QPushButton("扫描串口")
+        self.refresh_ports = MotionButton("扫描串口")
         self.refresh_ports.clicked.connect(self._scan_ports)
-        self.connect_button = QPushButton("连接")
-        self.connect_button.setObjectName("action")
+        self.connect_button = MotionButton("连接", primary=True)
         self.connect_button.clicked.connect(self._toggle)
-        self.refresh_status = QPushButton("读取状态")
+        self.refresh_status = MotionButton("读取状态")
         self.refresh_status.clicked.connect(self._poll)
+        self.realtime = MotionButton("HDMI1 实时仪器", primary=True)
+        self.realtime.clicked.connect(self.realtime_requested.emit)
         connection.addWidget(self.device, stretch=1)
-        for control in (self.refresh_ports, self.connect_button, self.refresh_status):
+        for control in (self.refresh_ports, self.connect_button, self.refresh_status, self.realtime):
             connection.addWidget(control)
         self.link_status = status_label(f"{BAUD_RATE} baud　8N1")
         connection.addWidget(self.link_status, stretch=1)
 
         body = QHBoxLayout()
-        layout.addLayout(body, stretch=1)
+        body.setSpacing(12)
+        layout.addLayout(body)
         config, config_layout = panel("板载实验参数")
         config.setMinimumWidth(315)
         form = QFormLayout()
@@ -57,17 +63,18 @@ class FpgaPage(QWidget):
         for name, widget in (("信号源", self.source), ("采样率", self.rate), ("板载频率组", self.tones),
                              ("实采与 FFT 档位", self.observation), ("FIR 窗", self.window)):
             form.addRow(name, widget)
-        self.apply_button = QPushButton("下发参数")
-        self.apply_button.setObjectName("action")
+        self.apply_button = MotionButton("下发参数", primary=True)
         self.apply_button.clicked.connect(self._apply)
         config_layout.addWidget(self.apply_button)
         config_layout.addStretch()
         body.addWidget(config)
 
-        report, report_layout = panel("状态与串口回执")
+        report, report_layout = panel("串口回执")
         self.stats = status_label("连接后读取一帧有效的状态。")
         self.tx = status_label("发送　—")
         self.rx = status_label("接收　—")
+        for frame in (self.tx, self.rx):
+            frame.setObjectName("monospace")
         for label in (self.stats, self.tx, self.rx):
             report_layout.addWidget(label)
         report_layout.addStretch()
@@ -75,6 +82,7 @@ class FpgaPage(QWidget):
 
         self.status = status_label("可用模拟板验证命令、CRC16 和序号回执。")
         layout.addWidget(self.status)
+        layout.addStretch()
         self._observation_options()
         self._scan_ports()
         self._controls(False)
@@ -141,9 +149,12 @@ class FpgaPage(QWidget):
     def _controls(self, busy):
         connected = self.link is not None
         self.connect_button.setText("断开" if connected else "连接")
+        self.connect_button.primary = not connected
+        self.connect_button.update()
         self.connect_button.setEnabled(not busy)
         self.device.setEnabled(not busy and not connected)
         self.refresh_ports.setEnabled(not busy and not connected)
+        self.realtime.setEnabled(not busy)
         for button in (self.apply_button, self.refresh_status):
             button.setEnabled(not busy and connected)
 
@@ -154,3 +165,4 @@ class FpgaPage(QWidget):
         if self.link is not None:
             self.link.close()
             self.link = None
+            self._controls(False)
