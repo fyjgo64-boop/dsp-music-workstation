@@ -25,7 +25,17 @@ class MatlabScope:
     def __enter__(self):
         if self.endpoint is None:
             raise RuntimeError('请先在「多后端对比」配置 MATLAB 的 SSH 连接')
-        remote_port = 40000 + randbelow(20000)
+        for attempt in range(3):
+            try:
+                self._connect()
+                return self
+            except RuntimeError as error:
+                if attempt == 2 or self.stop.is_set() or 'java.net.BindException' not in str(error):
+                    raise
+
+    def _connect(self):
+        self.messages.clear()
+        remote_port = 40000 + randbelow(9000)
         with socket.socket() as reserve:
             reserve.bind(('127.0.0.1', 0))
             local_port = reserve.getsockname()[1]
@@ -38,14 +48,12 @@ class MatlabScope:
         try:
             self._wait_ready()
             self.socket = socket.create_connection(('127.0.0.1', local_port), timeout=2)
-            # Requests are smaller than a TCP segment and are followed by a
-            # blocking receive. Send them promptly through the SSH tunnel.
+            # Each request is followed by a blocking receive.
             self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.socket.settimeout(5)
         except BaseException:
             self.__exit__(None, None, None)
             raise
-        return self
 
     def _command(self, port):
         project = PureWindowsPath(self.endpoint.project_dir)
@@ -114,7 +122,15 @@ try {{
         raise RuntimeError(f'MATLAB 实时服务未就绪。{details}')
 
     def compute(self, count, waveform, *parameters):
-        self.socket.sendall(struct.pack('>9d', count, waveform, *parameters))
+        return self._exchange(count, struct.pack('>9d', count, waveform, *parameters))
+
+    def filter(self, samples, alpha, state):
+        count = len(samples)
+        header = struct.pack('>9d', count, 4, 0, 0, 0, 0, alpha, 0, state)
+        return self._exchange(count, header + np.asarray(samples, dtype='<f8').tobytes())
+
+    def _exchange(self, count, request):
+        self.socket.sendall(request)
         data = bytearray(count * 16)
         remaining = memoryview(data)
         while remaining:
@@ -129,12 +145,17 @@ try {{
         return np.frombuffer(data, dtype='<f8').reshape(count, 2)
 
     def __exit__(self, *_):
+        connected = self.socket is not None
         if self.socket is not None:
             self.socket.close()
+            self.socket = None
         if self.process is not None:
             try:
-                self.process.wait(timeout=3)
+                # After the sample socket reaches EOF, let the remote job
+                # finish MATLAB shutdown and remove its temporary directory.
+                self.process.wait(timeout=10 if connected else 3)
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait()
             self.process.stdout.close()
+            self.process = None

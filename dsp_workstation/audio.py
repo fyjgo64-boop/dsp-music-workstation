@@ -34,6 +34,16 @@ def demo_program(low_hz=250, high_hz=4000, order=1024, window='hamming'):
     return prepare_program(samples, fs, low_hz, high_hz, order, window)
 
 
+def formula_audio(formula, rate, frequency, amplitude, seconds):
+    samples = np.empty((round(rate * seconds), 2), dtype=np.float32)
+    for start in range(0, len(samples), 65536):
+        count = min(65536, len(samples) - start)
+        block = formula.sample_range(start, count, rate=rate, frequency=frequency, amplitude=amplitude)
+        np.clip(block, -1, 1, out=block)
+        samples[start:start + count] = block[:, None]
+    return samples
+
+
 class MonitorBuffer:
     def __init__(self, capacity, channels):
         self.samples = np.zeros((capacity, channels), dtype=np.float32)
@@ -92,7 +102,7 @@ class AudioPlayer:
         self.ramp = np.empty(self.blocksize, dtype=np.float32)
         sample_span = np.arange(1, self.blocksize + 1, dtype=np.float32)
         self.decay = np.exp(-sample_span / (0.02 * program.sample_rate))
-        self.monitor = MonitorBuffer(4096, channel_count)
+        self.monitor = MonitorBuffer(4096, 2 * channel_count)
 
     @property
     def active(self):
@@ -114,7 +124,7 @@ class AudioPlayer:
             return
         if self.position >= len(self.program.dry):
             self.position = 0
-            self.monitor = MonitorBuffer(4096, self.program.dry.shape[1])
+            self.monitor = MonitorBuffer(4096, 2 * self.program.dry.shape[1])
         if self.stream is None:
             self.stream = sd.OutputStream(samplerate=self.program.sample_rate,
                                           channels=self.program.dry.shape[1],
@@ -135,7 +145,7 @@ class AudioPlayer:
     def rewind(self):
         self.pause()
         self.position = 0
-        self.monitor = MonitorBuffer(4096, self.program.dry.shape[1])
+        self.monitor = MonitorBuffer(4096, 2 * self.program.dry.shape[1])
 
     def close(self):
         if self.stream is not None:
@@ -167,5 +177,7 @@ class AudioPlayer:
         if count and (outdata.max() > 1.0 or outdata.min() < -1.0):
             self.clipped_blocks += 1
             np.clip(outdata, -1.0, 1.0, out=outdata)
-        self.position += count
-        self.monitor.write(outdata)
+        if count:
+            start = self.position
+            self.monitor.write(np.column_stack((self.program.dry[start:start + count], outdata[:count])))
+            self.position += count

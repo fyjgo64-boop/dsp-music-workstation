@@ -8,9 +8,11 @@ from PySide6.QtWidgets import (
 )
 import sounddevice as sd
 
-from .audio import demo_samples
+from .audio import demo_samples, formula_audio
 from .dsp import WINDOWS, magnitude_db
 from .equalizer import CENTERS, EQ_ORDER, EQ_RATE, EqualizerPlayer, equalizer_plan, export_equalizer
+from .formula import EXAMPLE
+from .formula_dialog import FormulaDialog
 from .motion import MotionButton
 from .studio_model import MediaPool
 from .ui import CYAN, GOLD, JobRunner, chart, curve, page_layout, panel, status_label, toolbar
@@ -30,6 +32,7 @@ class ConsolePage(QWidget):
         super().__init__()
         self.player = None
         self.pool = None
+        self.formula_text = EXAMPLE
         self.jobs = JobRunner(self)
         self.jobs.succeeded.connect(self._completed)
         self.jobs.failed.connect(self._error)
@@ -52,10 +55,12 @@ class ConsolePage(QWidget):
         self.stop = MotionButton('停止')
         demo = MotionButton('内置演示')
         self.open = MotionButton('导入音频')
+        self.formula_button = MotionButton('XeLaTeX 公式…')
         self.export = MotionButton('导出 WAV')
         full = MotionButton('全屏')
         for control, handler in ((self.play, self._play), (self.stop, self._stop), (demo, self._demo),
-                                 (self.open, self._load), (self.export, self._export), (full, self._fullscreen)):
+                                 (self.open, self._load), (self.formula_button, self._formula),
+                                 (self.export, self._export), (full, self._fullscreen)):
             control.clicked.connect(handler)
             actions.addWidget(control)
 
@@ -89,13 +94,14 @@ class ConsolePage(QWidget):
         self.fft.setLogMode(x=True)
         self.fft.setXRange(np.log10(25), np.log10(EQ_RATE / 2), padding=0)
         self.fft.setYRange(-100, 3, padding=0)
-        self.spec_a = curve(self.fft, GOLD, '原声')
-        self.spec_b = curve(self.fft, CYAN, '处理后')
+        self.spec_a = curve(self.fft, GOLD, '原声', live=True)
+        self.spec_b = curve(self.fft, CYAN, '处理后', live=True)
         graphs.addWidget(self.fft, stretch=2)
 
         self.wave = chart('输入 / 输出时域波形', '时间', 's', '幅度', legend=True)
-        self.wave_a = curve(self.wave, GOLD, '输入')
-        self.wave_b = curve(self.wave, CYAN, '输出')
+        self.wave_a = curve(self.wave, GOLD, '输入', live=True)
+        self.wave_b = curve(self.wave, CYAN, '输出', live=True)
+        self.wave.setYRange(-1.05, 1.05, padding=0)
         graphs.addWidget(self.wave, stretch=2)
         waterfall = chart('处理后频谱瀑布图', '频率', 'Hz', '历史', 's')
         waterfall.setLogMode(x=True)
@@ -241,6 +247,7 @@ class ConsolePage(QWidget):
             self.player.listen = bypass, self.volume.value() / 100
 
     def _new_timebase(self):
+        self.wave.setXRange(-(self.timebase.currentData() - 1) / EQ_RATE, 0, padding=0)
         self.last_sequence = -1
         self._update_monitor()
 
@@ -262,7 +269,7 @@ class ConsolePage(QWidget):
             line.clear()
         self.last_sequence = -1
         self.play.setText('播放')
-        self._update_monitor()
+        self._new_timebase()
 
     def _load(self):
         path, _ = QFileDialog.getOpenFileName(self, '导入音频', '', '音频 (*.wav *.flac *.aiff *.ogg *.mp3)')
@@ -281,6 +288,20 @@ class ConsolePage(QWidget):
         if self.jobs.start(read):
             self.pending = 'load'
 
+    def _formula(self):
+        dialog = FormulaDialog(self.formula_text, rate=EQ_RATE, frequency=440, amplitude=.35,
+                               seconds=6, parent=self, editable_parameters=True)
+        if not dialog.exec():
+            return
+        self.formula_text = dialog.text
+        parameters = dialog.formula, EQ_RATE, dialog.frequency, dialog.amplitude, dialog.seconds
+
+        def generate():
+            return formula_audio(*parameters), 'XeLaTeX 公式波形', None
+
+        if self.jobs.start(generate):
+            self.pending = 'load'
+
     def _export(self):
         path, _ = QFileDialog.getSaveFileName(self, '导出处理后的音频', 'SpectraLab.wav', 'WAV (*.wav)')
         if path:
@@ -296,6 +317,7 @@ class ConsolePage(QWidget):
 
     def _busy(self, active):
         self.open.setEnabled(not active)
+        self.formula_button.setEnabled(not active)
         self.export.setEnabled(not active)
 
     def _error(self, error):
@@ -331,7 +353,7 @@ class ConsolePage(QWidget):
 
     def _update_monitor(self):
         player = self.player
-        if player is None:
+        if player is None or not self.isVisible():
             return
         self.play.setText('暂停' if player.active else '播放')
         if not player.active:
@@ -340,7 +362,7 @@ class ConsolePage(QWidget):
             self.seek.setValue(round(player.position * 10000 / len(player.program.dry)))
         self.time.setText(self._format_time(player.position))
         self.duration.setText(self._format_time(len(player.program.dry)))
-        if not self.isVisible() or self.last_sequence == player.monitor.sequence:
+        if self.last_sequence == player.monitor.sequence:
             return
         frames = player.monitor.snapshot()
         self.last_sequence = player.monitor.sequence
@@ -352,7 +374,7 @@ class ConsolePage(QWidget):
             return
         mono = (frames[:, ::2] + frames[:, 1::2]) * .5
         wave = mono[-self.timebase.currentData():]
-        seconds = np.arange(len(wave)) / EQ_RATE
+        seconds = (np.arange(len(wave)) - len(wave) + 1) / EQ_RATE
         self.wave_a.setData(seconds, wave[:, 0])
         self.wave_b.setData(seconds, wave[:, 1])
         window = FFT_WINDOW if len(frames) == FFT_SIZE else np.hanning(len(frames) + 1)[:-1]
@@ -380,6 +402,16 @@ class ConsolePage(QWidget):
         self.heat.setImage(self.water, autoLevels=False, levels=(-96, 0))
         left, right = np.log10(WATERFALL_FREQUENCIES[[0, -1]])
         self.heat.setRect(QRectF(left, -3.2, right - left, 3.2))
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.player is not None and self.player.active:
+            self.timer.start()
+        QTimer.singleShot(0, self._update_monitor)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def close_audio(self):
         self.timer.stop()

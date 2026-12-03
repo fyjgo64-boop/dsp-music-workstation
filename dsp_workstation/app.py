@@ -162,7 +162,7 @@ def main(argv=None):
     font.setPointSize(10)
     app.setFont(font)
     app.setStyleSheet(STYLESHEET)
-    pg.setConfigOptions(antialias=True)
+    pg.setConfigOptions(antialias=True, useOpenGL=False)
     window = Workstation(options.matlab_config)
     window.show()
     return app.exec()

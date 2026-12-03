@@ -174,9 +174,9 @@ def chart(title, x_label, x_units, y_label, y_units=None, *, legend=False):
     return plot
 
 
-def curve(plot, color, name=None, *, dashed=False):
+def curve(plot, color, name=None, *, dashed=False, live=False):
     style = Qt.PenStyle.DashLine if dashed else Qt.PenStyle.SolidLine
-    return plot.plot(name=name, pen=pg.mkPen(color, width=1.7, style=style))
+    return plot.plot(name=name, antialias=not live, pen=pg.mkPen(color, width=1 if live else 1.7, style=style))
 
 
 class _Result(QObject):

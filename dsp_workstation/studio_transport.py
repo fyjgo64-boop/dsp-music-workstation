@@ -6,6 +6,7 @@ from time import perf_counter
 import numpy as np
 import sounddevice as sd
 
+from .audio import MonitorBuffer
 from .studio_mix import Mixer, amplitude
 from .studio_model import Clip, identifier
 
@@ -160,6 +161,7 @@ class StudioTransport:
         self.stop = Event()
         self.wake = Event()
         self.monitor = ()
+        self.output_history = MonitorBuffer(2048, 2)
         self.alignment = InputAlignment()
 
     @property
@@ -181,6 +183,7 @@ class StudioTransport:
         self.project = project
         self.alignment = InputAlignment()
         self.seek(self.position)
+        self.output_history = MonitorBuffer(2048, 2)
         tracks = tuple(track for track in project.tracks if track.kind == 'audio')
         record_tracks = tuple(track for track in tracks if record and track.armed)
         monitor_tracks = tuple(track for track in tracks if track.monitor and not track.mute)
@@ -224,6 +227,7 @@ class StudioTransport:
 
     def _output(self, output, frames, time_info, status):
         self._consume(output, status)
+        self.output_history.write(output)
 
     def _duplex(self, inputs, output, frames, time_info, status):
         packet = self._consume(output, status)
@@ -235,6 +239,7 @@ class StudioTransport:
             output += monitored * gain
         if self.monitor:
             np.clip(output, -1, 1, out=output)
+        self.output_history.write(output)
 
     def _consume(self, output, status):
         generation = self.request[0]

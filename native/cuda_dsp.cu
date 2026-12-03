@@ -55,6 +55,7 @@ public:
 
 struct Scope {
     Stream stream{true};
+    std::unique_ptr<DeviceBuffer> input;
     std::unique_ptr<DeviceBuffer> result;
 };
 
@@ -71,7 +72,7 @@ __global__ void fir_kernel(const double* x, const double* h, double* y,
     y[index] = sum;
 }
 
-__global__ void scope_kernel(double* output, int count, int shape, double increment,
+__global__ void scope_kernel(double* output, const double* input, int count, int shape, double increment,
                              double amplitude, double offset, double duty, double alpha,
                              double phase, double state) {
     const int lane = threadIdx.x;
@@ -82,16 +83,21 @@ __global__ void scope_kernel(double* output, int count, int shape, double increm
     __shared__ double gain[128], bias[128];
     double a = 1, b = 0;
     for (int i = first; i < last; ++i) {
-        double position = phase + i * increment;
-        position -= floor(position);
-        double wave;
-        switch (shape) {
-            case 1: wave = position < duty ? 1.0 : -1.0; break;
-            case 2: wave = 1.0 - 4.0 * fabs(position - 0.5); break;
-            case 3: wave = 2.0 * position - 1.0; break;
-            default: wave = sin(position * 6.283185307179586); break;
+        double x;
+        if (input) {
+            x = input[i];
+        } else {
+            double position = phase + i * increment;
+            position -= floor(position);
+            double wave;
+            switch (shape) {
+                case 1: wave = position < duty ? 1.0 : -1.0; break;
+                case 2: wave = 1.0 - 4.0 * fabs(position - 0.5); break;
+                case 3: wave = 2.0 * position - 1.0; break;
+                default: wave = sin(position * 6.283185307179586); break;
+            }
+            x = fmax(-1.0, fmin(1.0, wave * amplitude + offset));
         }
-        const double x = fmax(-1.0, fmin(1.0, wave * amplitude + offset));
         output[2 * i] = x;
         a *= decay;
         b += alpha * (x - b);
@@ -116,6 +122,29 @@ __global__ void scope_kernel(double* output, int count, int shape, double increm
         y += alpha * (output[2 * i] - y);
         output[2 * i + 1] = y;
     }
+}
+
+void run_scope(Scope& scope, double* output, const double* samples, int frames, int shape,
+               double increment, double amplitude, double offset, double duty,
+               double alpha, double phase, double state) {
+    if (frames < 1 || frames > 4096) throw std::invalid_argument("Scope block size must be 1 to 4096.");
+    const size_t count = static_cast<size_t>(frames) * 2;
+    if (!scope.result || scope.result->length < count) scope.result = std::make_unique<DeviceBuffer>(count);
+    const double* input = nullptr;
+    if (samples) {
+        if (!scope.input || scope.input->length < static_cast<size_t>(frames)) {
+            scope.input = std::make_unique<DeviceBuffer>(frames);
+        }
+        input = scope.input->data;
+        check(cudaMemcpyAsync(scope.input->data, samples, frames * sizeof(double),
+                              cudaMemcpyHostToDevice, scope.stream.handle));
+    }
+    scope_kernel<<<1, 128, 0, scope.stream.handle>>>(scope.result->data, input, frames, shape,
+        increment, amplitude, offset, duty, alpha, phase, state);
+    check(cudaGetLastError());
+    check(cudaMemcpyAsync(output, scope.result->data, count * sizeof(double),
+                          cudaMemcpyDeviceToHost, scope.stream.handle));
+    check(cudaStreamSynchronize(scope.stream.handle));
 }
 }
 
@@ -178,13 +207,14 @@ extern "C" __declspec(dllexport) int dsp_cuda_scope(void* instance, double* outp
                                                   double increment, double amplitude, double offset, double duty,
                                                   double alpha, double phase, double state) {
     return attempt([&] {
-        auto& scope = *static_cast<Scope*>(instance);
-        const size_t count = static_cast<size_t>(frames) * 2;
-        if (!scope.result || scope.result->length != count) scope.result = std::make_unique<DeviceBuffer>(count);
-        scope_kernel<<<1, 128, 0, scope.stream.handle>>>(scope.result->data, frames, shape,
-            increment, amplitude, offset, duty, alpha, phase, state);
-        check(cudaGetLastError());
-        check(cudaMemcpyAsync(output, scope.result->data, count * sizeof(double), cudaMemcpyDeviceToHost, scope.stream.handle));
-        check(cudaStreamSynchronize(scope.stream.handle));
+        run_scope(*static_cast<Scope*>(instance), output, nullptr, frames, shape,
+                  increment, amplitude, offset, duty, alpha, phase, state);
+    });
+}
+
+extern "C" __declspec(dllexport) int dsp_cuda_scope_filter(void* instance, double* output, const double* samples,
+                                                         int frames, double alpha, double state) {
+    return attempt([&] {
+        run_scope(*static_cast<Scope*>(instance), output, samples, frames, 0, 0, 0, 0, 0, alpha, 0, state);
     });
 }

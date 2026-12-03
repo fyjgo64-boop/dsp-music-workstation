@@ -73,67 +73,117 @@ endmodule
 module scope_config #(parameter CLKS_PER_BIT = 217)(
     input wire clk, rst_n, rx,
     output reg [255:0] settings,
-    output reg changed
+    output reg changed, formula_bank,
+    output wire formula_write,
+    output wire [10:0] formula_address,
+    output wire [15:0] formula_value
 );
     wire [7:0] byte_in;
     wire valid;
     uart_rx #(CLKS_PER_BIT) receiver(clk, rst_n, rx, byte_in, valid);
 
     `include "crc16.vh"
-    reg [5:0] index;
+    localparam WAIT_HEADER = 4'd0, PACKET_TYPE = 4'd1, CONFIG_BODY = 4'd2,
+               CONFIG_CRC_LOW = 4'd3, CONFIG_CRC_HIGH = 4'd4,
+               TABLE_SEQUENCE = 4'd5, TABLE_BODY = 4'd6,
+               TABLE_CRC_LOW = 4'd7, TABLE_CRC_HIGH = 4'd8;
+    reg [3:0] state;
+    reg [10:0] index;
     reg [255:0] body;
     reg [15:0] check;
-    reg [7:0] low_byte;
+    reg [7:0] low_byte, table_sequence_id;
+    reg table_pending, table_loaded;
     reg [18:0] idle;
+    // Receive into the inactive bank and switch only on a matching valid configuration.
+    assign formula_write = rst_n && valid && state == TABLE_BODY && index[0];
+    assign formula_address = {~formula_bank, index[10:1]};
+    assign formula_value = {byte_in, low_byte};
+    wire table_matches = table_pending && table_sequence_id == body[7:0];
     always @(posedge clk) begin
         if (!rst_n) begin
             settings <= {16'd0, 8'd0, 16'd128, 16'd0, 16'd500, 16'd5, 16'd164, 16'd13107,
                          16'd0, 8'd2, 16'd6633, 16'd32768, 16'd0, 16'd26214, 32'd37795712, 8'h0c, 8'd0};
             index <= 0;
+            state <= WAIT_HEADER;
             idle <= 0;
             check <= 16'hffff;
             body <= 0;
             low_byte <= 0;
             changed <= 0;
+            formula_bank <= 0;
+            table_sequence_id <= 0;
+            table_pending <= 0;
+            table_loaded <= 0;
         end else begin
             changed <= 0;
             if (valid) begin
                 idle <= 0;
-                case (index)
-                    0: if (byte_in == 8'ha9) index <= 1;
-                    1: begin
-                        if (byte_in == 8'h53) begin
-                            check <= 16'hffff;
-                            index <= 2;
-                        end else if (byte_in != 8'ha9) index <= 0;
-                    end
-                    34: begin
-                        low_byte <= byte_in;
-                        index <= 35;
-                    end
-                    35: begin
-                        if ({byte_in, low_byte} == check && body[119:112] != 0 && body[231:216] <= 9'd461) begin
-                            settings <= body;
-                            changed <= 1;
-                        end
+                case (state)
+                    WAIT_HEADER: if (byte_in == 8'ha9) state <= PACKET_TYPE;
+                    PACKET_TYPE: begin
+                        check <= 16'hffff;
                         index <= 0;
+                        if (byte_in == 8'h53) begin
+                            state <= CONFIG_BODY;
+                        end else if (byte_in == 8'h57) begin
+                            table_pending <= 0;
+                            state <= TABLE_SEQUENCE;
+                        end else if (byte_in != 8'ha9) state <= WAIT_HEADER;
                     end
-                    default: begin
+                    CONFIG_BODY: begin
                         body <= {byte_in, body[255:8]};
                         check <= crc16(check, byte_in);
                         index <= index + 1'b1;
+                        if (index == 31) state <= CONFIG_CRC_LOW;
                     end
+                    CONFIG_CRC_LOW: begin
+                        low_byte <= byte_in;
+                        state <= CONFIG_CRC_HIGH;
+                    end
+                    CONFIG_CRC_HIGH: begin
+                        if ({byte_in, low_byte} == check && body[119:112] != 0 && body[231:216] <= 9'd461 &&
+                            (!body[12] || (body[13] ? table_matches : table_loaded))) begin
+                            settings <= body;
+                            changed <= 1;
+                            table_pending <= 0;
+                            if (body[12] && body[13]) begin
+                                formula_bank <= ~formula_bank;
+                                table_loaded <= 1;
+                            end
+                        end
+                        state <= WAIT_HEADER;
+                    end
+                    TABLE_SEQUENCE: begin
+                        table_sequence_id <= byte_in;
+                        check <= crc16(check, byte_in);
+                        state <= TABLE_BODY;
+                    end
+                    TABLE_BODY: begin
+                        if (!index[0]) low_byte <= byte_in;
+                        check <= crc16(check, byte_in);
+                        index <= index + 1'b1;
+                        if (index == 2047) state <= TABLE_CRC_LOW;
+                    end
+                    TABLE_CRC_LOW: begin
+                        low_byte <= byte_in;
+                        state <= TABLE_CRC_HIGH;
+                    end
+                    TABLE_CRC_HIGH: begin
+                        table_pending <= {byte_in, low_byte} == check;
+                        state <= WAIT_HEADER;
+                    end
+                    default: state <= WAIT_HEADER;
                 endcase
-            end else if (index != 0) begin
+            end else if (state != WAIT_HEADER) begin
                 idle <= idle + 1'b1;
-                if (idle == 19'd499999) index <= 0;
+                if (idle == 19'd499999) state <= WAIT_HEADER;
             end
         end
     end
 endmodule
 
 module scope_report #(parameter CLKS_PER_BIT = 217, REPORT_INTERVAL = 2000000)(
-    input wire clk, rst_n, bank, capture_valid, triggered, hpd, single_done,
+    input wire clk, rst_n, bank, capture_valid, triggered, hpd, single_done, formula_active,
     input wire [7:0] sequence_id, stride,
     input wire [15:0] capture_id,
     input wire [8:0] start_column, trigger_column,
@@ -190,7 +240,7 @@ module scope_report #(parameter CLKS_PER_BIT = 217, REPORT_INTERVAL = 2000000)(
         end else begin
             if (timer != 0) timer <= timer - 1'b1;
             if (!busy && timer == 0 && ready) begin
-                header <= {7'b0, trigger_column, stride, capture_id, 4'b0, single_done, hpd,
+                header <= {7'b0, trigger_column, stride, capture_id, 3'b0, formula_active, single_done, hpd,
                            triggered, capture_valid, sequence_id};
                 read_bank <= bank;
                 offset_column <= start_column;

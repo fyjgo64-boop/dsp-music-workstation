@@ -1,9 +1,8 @@
 import ctypes
 import sys
-from math import ceil, sqrt
 
-from PySide6.QtCore import QEasingCurve, QPoint, QRectF, QSize, QTimer, Qt, QVariantAnimation
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap, QRegion
+from PySide6.QtCore import QEasingCurve, QRectF, QSize, Qt, QVariantAnimation
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QApplication, QProgressBar, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -248,40 +247,29 @@ class _PageOverlay(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
-        self.frame = None
-        self.incoming = None
         self.progress = 0.0
         self.direction = 1
         self.hide()
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        viewport = QRectF(self.rect())
-        if self.incoming is not None:
-            painter.drawPixmap(viewport, self.incoming, QRectF(self.incoming.rect()))
-        elif self.frame is not None:
-            painter.drawPixmap(viewport, self.frame, QRectF(self.frame.rect()))
-            return
-        else:
-            painter.fillRect(viewport, QColor(CANVAS))
-            return
-        painter.setOpacity(1 - self.progress)
-        moved = viewport.translated(-self.direction * 15 * self.progress, 0)
-        painter.drawPixmap(moved, self.frame, QRectF(self.frame.rect()))
+        color = QColor(CANVAS)
+        color.setAlpha(round(170 * (1 - self.progress)))
+        edge = self.width() * (0.55 + self.direction * 0.25 * self.progress)
+        veil = QLinearGradient(0, 0, edge, self.height())
+        veil.setColorAt(0, color)
+        color.setAlpha(0)
+        veil.setColorAt(1, color)
+        painter.fillRect(event.rect(), veil)
 
 
 class PageDeck(QStackedWidget):
-    transition_ms = 235
-    snapshot_pixel_budget = 2_400_000
+    transition_ms = 150
 
     def __init__(self):
         super().__init__()
         self.setObjectName("pageDeck")
-        self._outgoing = _PageOverlay(self)
-        self._capture = QTimer(self)
-        self._capture.setSingleShot(True)
-        self._capture.timeout.connect(self._start_transition)
+        self._veil = _PageOverlay(self)
         self._transition = QVariantAnimation(self)
         self._transition.setDuration(self.transition_ms)
         self._transition.setStartValue(0.0)
@@ -294,63 +282,26 @@ class PageDeck(QStackedWidget):
         current = self.currentIndex()
         if index == current or not 0 <= index < self.count():
             return
-        if current < 0 or self.size().isEmpty() or not motion_enabled(self):
-            self.finish_motion()
-            self.setCurrentIndex(index)
-            return
-        # Capture the composed view when a new selection interrupts a transition.
-        current_view = self._outgoing if self._outgoing.isVisible() else self.currentWidget()
-        frame = self._snapshot(current_view)
         self.finish_motion()
         self.setCurrentIndex(index)
-        if frame.isNull():
+        if current < 0 or not motion_enabled(self):
             return
-        self._outgoing.frame = frame
-        self._outgoing.direction = 1 if index > current else -1
-        self._outgoing.progress = 0.0
-        self._outgoing.setGeometry(self.rect())
-        self._outgoing.raise_()
-        self._outgoing.show()
-        # Let the new page lay out before capturing it. Only the opaque layer is painted per frame.
-        self._capture.start(0)
-
-    def _snapshot(self, widget):
-        ratio = widget.devicePixelRatioF()
-        width, height = widget.width(), widget.height()
-        if not width or not height or ceil(width * ratio) * ceil(height * ratio) <= self.snapshot_pixel_budget:
-            return widget.grab()
-        # Render into the capped backing store directly on high-DPI displays.
-        scale = sqrt(self.snapshot_pixel_budget / (width * height))
-        frame = QPixmap(max(1, int(width * scale)), max(1, int(height * scale)))
-        frame.fill(QColor(CANVAS))
-        painter = QPainter(frame)
-        painter.scale(frame.width() / width, frame.height() / height)
-        widget.render(painter, QPoint(), QRegion(),
-                      QWidget.RenderFlag.DrawWindowBackground | QWidget.RenderFlag.DrawChildren)
-        painter.end()
-        return frame
-
-    def _start_transition(self):
-        if self._outgoing.frame is None or not motion_enabled(self):
-            self.finish_motion()
-            return
-        incoming = self._snapshot(self.currentWidget())
-        if incoming.isNull():
-            self.finish_motion()
-            return
-        self._outgoing.incoming = incoming
+        # Repaint only the heading region. The selected page stays interactive
+        # and receives live data throughout the transition.
+        self._veil.setGeometry(0, 0, min(self.width(), 450), 74)
+        self._veil.direction = 1 if index > current else -1
+        self._veil.progress = 0
+        self._veil.raise_()
+        self._veil.show()
         self._transition.start()
 
     def _tick(self, value):
-        self._outgoing.progress = float(value)
-        self._outgoing.update()
+        self._veil.progress = float(value)
+        self._veil.update()
 
     def finish_motion(self):
-        self._capture.stop()
         self._transition.stop()
-        self._outgoing.hide()
-        self._outgoing.frame = None
-        self._outgoing.incoming = None
+        self._veil.hide()
 
     def resizeEvent(self, event):
         self.finish_motion()

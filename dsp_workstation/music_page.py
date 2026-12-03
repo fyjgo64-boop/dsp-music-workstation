@@ -6,14 +6,15 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
     QSlider, QWidget,
 )
-import pyqtgraph as pg
 from sounddevice import PortAudioError
 
-from .audio import AudioPlayer, demo_program, load_program
-from .dsp import WINDOWS, prepare_program, preview_waveform, spectrum
+from .audio import AudioPlayer, demo_program, formula_audio, load_program
+from .dsp import WINDOWS, prepare_program, spectrum
+from .formula import EXAMPLE
+from .formula_dialog import FormulaDialog
 from .motion import MotionButton, PlaybackProgress
 from .ui import (
-    BLUE, CYAN, GOLD, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label,
+    BLUE, CYAN, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label,
 )
 
 
@@ -28,6 +29,7 @@ class MusicPage(QWidget):
         self.player = None
         self._source_name = ""
         self._monitor_sequence = None
+        self.formula_text = EXAMPLE
         self.jobs = JobRunner(self)
         self.jobs.succeeded.connect(self._program_ready)
         self.jobs.failed.connect(self._preparation_failed)
@@ -53,6 +55,8 @@ class MusicPage(QWidget):
         self.open_button.clicked.connect(self._open_file)
         self.demo_button = MotionButton("加载试听样例")
         self.demo_button.clicked.connect(self._load_demo)
+        self.formula_button = MotionButton('XeLaTeX 公式…')
+        self.formula_button.clicked.connect(self._load_formula)
         self.play_button = MotionButton("播放", primary=True)
         self.play_button.clicked.connect(self._toggle_play)
         self.rewind_button = MotionButton("回到开头")
@@ -65,6 +69,7 @@ class MusicPage(QWidget):
         playback.addStretch()
         playback.addWidget(self.open_button)
         playback.addWidget(self.demo_button)
+        playback.addWidget(self.formula_button)
 
         work_area = QHBoxLayout()
         work_area.setSpacing(12)
@@ -124,23 +129,21 @@ class MusicPage(QWidget):
         mixing_layout.addStretch()
 
         charts, charts_layout = panel(None)
-        wave = chart("原始音频", "时间", "s", "振幅")
-        self.wave_line = curve(wave, BLUE)
-        self.cursor = pg.InfiniteLine(angle=90, pen=pg.mkPen(GOLD, width=1.4))
-        wave.addItem(self.cursor)
-        self.cursor.setZValue(10)
+        self.wave = chart('输入 / 输出实时波形', '时间', 's', '振幅', legend=True)
+        self.wave.setYRange(-1.05, 1.05, padding=0)
+        self.wave_in = curve(self.wave, BLUE, '原声', live=True)
+        self.wave_out = curve(self.wave, CYAN, '监听输出', live=True)
         self.output_plot = chart("输出实时频谱", "频率", "Hz", "幅度", "dBFS")
-        self.output_line = curve(self.output_plot, CYAN)
-        charts_layout.addWidget(wave, stretch=1)
+        self.output_line = curve(self.output_plot, CYAN, live=True)
+        charts_layout.addWidget(self.wave, stretch=1)
         charts_layout.addWidget(self.output_plot, stretch=1)
         work_area.addWidget(charts, stretch=1)
         work_area.addWidget(mixing)
         self.status = status_label()
         layout.addWidget(self.status)
 
-        self.timer = QTimer(self, interval=85)
+        self.timer = QTimer(self, interval=40)
         self.timer.timeout.connect(self._refresh_monitor)
-        self.timer.start()
         self._enable_controls(False)
         QTimer.singleShot(0, self._load_demo)
 
@@ -170,7 +173,7 @@ class MusicPage(QWidget):
             for start in range(0, len(dry), 65536):
                 block = slice(start, start + 65536)
                 error = max(error, float(np.max(np.abs(low[block] + middle[block] + high[block] - dry[block]))))
-            return name, program, preview_waveform(dry, program.sample_rate), error
+            return name, program, error
 
         self.jobs.start(prepare)
 
@@ -186,6 +189,18 @@ class MusicPage(QWidget):
             self.high.setMaximum(23999)
             self._prepare("立体声三音样例", demo_program)
 
+    def _load_formula(self):
+        rate = 48000
+        dialog = FormulaDialog(self.formula_text, rate=rate, frequency=440, amplitude=.35,
+                               seconds=6, parent=self, editable_parameters=True)
+        if dialog.exec():
+            self.formula_text = dialog.text
+            parameters = dialog.formula, rate, dialog.frequency, dialog.amplitude, dialog.seconds
+            self.low.setMaximum(rate / 2 - 1)
+            self.high.setMaximum(rate / 2 - 1)
+            self._prepare('XeLaTeX 公式波形',
+                          lambda *options: prepare_program(formula_audio(*parameters), rate, *options))
+
     def _rebuild(self):
         if self.player is not None:
             source = self.player.program
@@ -193,7 +208,7 @@ class MusicPage(QWidget):
                           lambda *options: prepare_program(source.dry, source.sample_rate, *options))
 
     def _program_ready(self, result):
-        name, program, preview, error = result
+        name, program, error = result
         if self.player is not None:
             self.player.close()
         self.player = AudioPlayer(program)
@@ -203,7 +218,9 @@ class MusicPage(QWidget):
         self.high.setMaximum(limit)
         self.low.setValue(program.crossover[0])
         self.high.setValue(program.crossover[1])
-        self.wave_line.setData(*preview)
+        self.wave_in.clear()
+        self.wave_out.clear()
+        self.wave.setXRange(-1023 / program.sample_rate, 0, padding=0)
         self.output_line.setData([], [])
         self.output_plot.setXRange(0, program.sample_rate / 2, padding=0)
         self.output_plot.setYRange(-120, 0, padding=0)
@@ -221,6 +238,7 @@ class MusicPage(QWidget):
     def _enable_controls(self, busy):
         self.open_button.setEnabled(not busy)
         self.demo_button.setEnabled(not busy)
+        self.formula_button.setEnabled(not busy)
         for button in (self.play_button, self.rewind_button, self.apply_button):
             button.setEnabled(not busy and self.player is not None)
 
@@ -251,6 +269,7 @@ class MusicPage(QWidget):
         else:
             try:
                 self.player.start()
+                self.timer.start()
             except (ValueError, PortAudioError, OSError) as error:
                 self.status.setText(f"无法打开音频输出。{error}")
         self._refresh_monitor()
@@ -258,6 +277,8 @@ class MusicPage(QWidget):
     def _rewind(self):
         if self.player is not None:
             self.player.rewind()
+            self.wave_in.clear()
+            self.wave_out.clear()
             self.output_line.setData([], [])
             self._monitor_sequence = None
             self._refresh_monitor()
@@ -269,18 +290,35 @@ class MusicPage(QWidget):
         frames = len(player.program.dry)
         fs = player.program.sample_rate
         self.play_button.setText("暂停" if player.active else "播放")
-        self.cursor.setValue(player.position / fs)
+        if not player.active:
+            self.timer.stop()
         self.progress.setValue(round(player.position * 1000 / frames))
         self.playback_time.setText(f"{_clock(player.position / fs)} / {_clock(frames / fs)}")
         sequence = player.monitor.sequence
         if sequence != self._monitor_sequence:
             recent = player.monitor.snapshot()
             if recent is not None:
-                self.output_line.setData(*spectrum(recent, fs))
+                channels = player.program.dry.shape[1]
+                wave = recent[-1024:]
+                seconds = (np.arange(len(wave)) - len(wave) + 1) / fs
+                self.wave_in.setData(seconds, wave[:, :channels].mean(axis=1))
+                self.wave_out.setData(seconds, wave[:, channels:].mean(axis=1))
+                if len(recent) > 1:
+                    self.output_line.setData(*spectrum(recent[:, channels:], fs))
                 self._monitor_sequence = sequence
         if player.clipped_blocks or player.underruns:
             self.status.setText(f"输出削顶块 {player.clipped_blocks}　音频欠载 {player.underruns}。"
                                 "削顶时可降低总输出增益。")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.player is not None and self.player.active:
+            self.timer.start()
+        QTimer.singleShot(0, self._refresh_monitor)
+
+    def hideEvent(self, event):
+        self.timer.stop()
+        super().hideEvent(event)
 
     def close_audio(self):
         self.timer.stop()

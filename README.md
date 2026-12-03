@@ -2,6 +2,8 @@
 
 Windows 上的 PySide6 工作站，沿用 SpectraLab 初版的实时调音与分析布局，支持多轨音乐制作、基础 DSP 实验以及 C++、原生 CUDA、远端 MATLAB 和 ACG720 实时仪器。
 
+界面采用 Qt 软件绘制，页头和导航使用非线性过渡。C++、远端 MATLAB 和 ACG720 控制端可在没有独立显卡的 PC 上运行。
+
 ## 从源码启动
 
 在项目目录打开 PowerShell，使用 Python 3.13 x64、CMake 和 Visual Studio C++ 工具链。
@@ -22,16 +24,18 @@ py -3.13 -m venv .venv
 ## 页面
 
 - **数字调音台**按 SpectraLab 初版提供 80 Hz 至 12 kHz 六段推子、均衡预设、IIR 峰值均衡、1025 抽头线性相位 FIR、A/B 试听、WAV 导出、时域、4096 点 FFT、瀑布图和输入输出 RMS。FIR 文件试听补偿 512 样点群时延，调整系数时对处理信号交叉淡化。
-- **音乐工作室**支持音频与 MIDI 多轨编曲，片段拖拽、分割、修剪、淡化、循环、录音 Take、钢琴卷帘、节拍器、增益与声像自动化、总线和发送、内置效果链及 VST3 效果器加载。工程文件 `.dspproj` 与同名 `.media` 文件夹一起移动。导出支持分轨 WAV、混音 WAV/FLAC、Standard MIDI，以及通过 FFmpeg 按目标 LUFS 制作母带。
+- **音乐工作室**支持音频与 MIDI 多轨编曲，片段拖拽、分割、修剪、淡化、循环、录音 Take、钢琴卷帘、节拍器、增益与声像自动化、总线和发送、内置效果链及 VST3 效果器加载。主输出波形直接显示音频输出缓冲区。工程文件 `.dspproj` 与同名 `.media` 文件夹一起移动。导出支持分轨 WAV、混音 WAV/FLAC、Standard MIDI，以及通过 FFmpeg 按目标 LUFS 制作母带。
 - **实时仪器**使用统一的 50 kSa/s 信号发生器和双通道采集。触发源可选 CH A 和 CH B，支持边沿、窗口、正负脉宽和矮脉冲，可调迟滞、触发释抑和预触发位置。自动、正常、单次与自由扫描对应不同采集行为，CSV 中的触发点为时间零。
-- **基础 DSP 实验**支持常规三音、近频双音、混叠和 XeLaTeX 数学公式。近频示例对比实采、补零与延长观测，四张图展示滤波前后波形、频谱和滤波器响应。
-- **音乐音效**支持 WAV 和内置立体声样例。后台预先完成对齐分频，播放时实时调整增益、独听和静音，原声 A/B 与处理信号同一时钟播放。
-- **多后端对比**在相同双精度双声道 FIR 任务上测量 SciPy、C++、远端 MATLAB 和 CUDA。表格同时显示数值误差、重复计算中位数和总耗时。
+- **基础 DSP 实验**连续采集常规三音、近频双音、混叠示例或 XeLaTeX 公式信号，实时显示滤波前后波形和频谱。长窗、实采和补零频谱取自同一采样时间线。
+- **音乐音效**支持 WAV、立体声样例和 XeLaTeX 波形。后台完成对齐分频，播放时实时调整增益、独听和静音。输入与监听输出波形来自同一段播放数据。
+- **多后端对比**在相同双精度双声道 FIR 任务上测量 SciPy、C++、远端 MATLAB 和 CUDA。表格显示数值误差、重复计算中位数和总耗时，波形按采样时钟回放实际对照结果。
 - **FPGA 控制台**支持 ACG720 模拟板与参考固件。J2 USB-UART 使用 230400 8N1，命令和状态帧按 CRC16 及序号核对。界面提供固件的板载信号源、两档采样率、两组预置三音、观测档位和板载窗。调试使用仿真或 SRAM 加载，Flash 烧写留到交付阶段。
 
 ## XeLaTeX 数学公式
 
-在「DSP 实验」打开「XeLaTeX 公式」，输入数学表达式。`t` 是从零开始的秒数，`n` 是样点序号，`fs` 是采样率。`A`、`f` 分别使用对话框设置的幅值和基频。
+在「实时仪器 → 波形 → XeLaTeX 公式」选择公式发生器，再点「编辑 XeLaTeX 公式」。DSP 实验、数字调音台、分频试听和多后端对比也可输入公式。音乐工作室的「轨道 → 插入 XeLaTeX 波形」会在播放头位置生成可编辑音频片段。
+
+`t` 是从零开始的秒数，`n` 是样点序号，`fs` 是采样率，`A` 是幅值，`f` 是基频。软件实时仪器在相邻数据块间维持连续的 `t` 和 `n`，编辑并应用新公式时重新计时。
 
 ```latex
 \[x(t)=A\sin(2\pi f t)+\frac{A}{3}\sin(6\pi f t)\]
@@ -48,7 +52,11 @@ Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 
 .\scripts\load_fpga_sram.ps1 -Programmer 'C:\Gowin\Programmer\bin\programmer_cli.exe'
 ```
 
-默认加载目标为 SRAM，断电后开发板重新从 Flash 启动。数字输入为板上 DDS，CH B 展示本机板上低通输出。J2 每帧回传板上 512 列中的 128 个点，时轴按回传点间距显示。基础原型设计参考 Logic Pro、Ableton Live 和 REAPER 的通用录音、编曲和混音流程。[Logic Pro 用户指南](https://support.apple.com/guide/logicpro/welcome-lgcpe355f8be/mac) · [Ableton Live 工作流](https://www.ableton.com/en/live-manual/12/live-concepts/) · [REAPER 功能](https://www.reaper.fm/about.php)
+默认加载目标为 SRAM，断电后开发板重新从 Flash 启动。CH A 是板上发生器输出，CH B 是板上低通输出。J2 每帧回传 512 列中的 128 个点，PC 时轴按回传点间距显示。
+
+FPGA 公式以 `1/f` 秒为周期。PC 将该区间采成 1024 点，经 J2 上传，板上在校验通过后切换到新波表，并以 50 kSa/s 连续输出、采集和触发。
+
+基础原型设计参考 Logic Pro、Ableton Live 和 REAPER 的通用录音、编曲和混音流程。[Logic Pro 用户指南](https://support.apple.com/guide/logicpro/welcome-lgcpe355f8be/mac) · [Ableton Live 工作流](https://www.ableton.com/en/live-manual/12/live-concepts/) · [REAPER 功能](https://www.reaper.fm/about.php)
 
 ## MATLAB 联调
 
@@ -56,7 +64,7 @@ Gowin 工程位于 `fpga/acg720_scope.gprj`。面向 GW5AT-LV138PG484AC1/I0 的 
 
 工作站通过 SCP 交换 MAT 文件，通过 SSH 编码命令运行 MATLAB。每次任务有独立的远端目录，MATLAB 以 `-wait -batch` 启动，纯计算计时由 MATLAB 端返回。[MathWorks Windows 启动选项](https://www.mathworks.com/help/matlab/ref/matlabwindows.html)
 
-实时仪器使用同一配置连接 `matlab/run_scope_stream.m`。MATLAB 一次启动后连续接收 1024 点数据块的发生器参数，采样结果通过 SSH 转发的本地回环套接字返回。
+实时仪器使用同一配置连接 `matlab/run_scope_stream.m`。MATLAB 一次启动后持续接收发生器参数或每批 1024 个公式样点。滤波结果通过 SSH 转发的本地回环套接字返回。
 
 | 请求字段 | 含义 |
 | --- | --- |

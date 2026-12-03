@@ -12,6 +12,9 @@ from PySide6.QtWidgets import (
 )
 import sounddevice as sd
 
+from .audio import formula_audio
+from .formula import EXAMPLE
+from .formula_dialog import FormulaDialog
 from .motion import MotionButton
 from .studio_editors import EffectEditor, PianoEditor, buttons
 from .studio_export import export_audio, export_stems, stretch_clip
@@ -23,7 +26,7 @@ from .studio_model import (
 )
 from .studio_timeline import TRACK_COLORS, Timeline
 from .studio_transport import StudioTransport
-from .ui import JobRunner, decimal, integer, page_layout, panel, status_label, toolbar
+from .ui import BLUE, CYAN, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label, toolbar
 
 
 AUDIO_FILES = '音频和 MIDI (*.wav *.flac *.aiff *.aif *.ogg *.mp3 *.mid *.midi);;全部文件 (*)'
@@ -143,6 +146,8 @@ class StudioPage(QWidget):
         self.clipboard = None
         self.source_signature = None
         self.transport = StudioTransport()
+        self.formula_text = EXAMPLE
+        self.master_sequence = None
         self.midi = None
         self.midi_capture = {}
         self.punch = False
@@ -178,6 +183,7 @@ class StudioPage(QWidget):
                                    ('音频与 MIDI 设备…', self._device_dialog)))
         self._menu(tools, '轨道', (('添加音频轨', lambda: self._add_track('audio')), ('添加乐器轨', lambda: self._add_track('midi')),
                                    ('添加总线', lambda: self._add_track('bus')), ('添加空白 MIDI 片段', self._new_midi),
+                                   ('插入 XeLaTeX 波形…', self._insert_formula),
                                    ('轨道设置…', self._track_dialog), ('移除所选轨道', self._remove_track)))
         self._menu(tools, '编辑', (('撤销', self._undo), ('重做', self._redo), ('分割片段', self._split),
                                    ('复制片段', self._copy), ('粘贴片段', self._paste), ('重复片段', self._duplicate),
@@ -292,6 +298,12 @@ class StudioPage(QWidget):
         self.media_list.itemDoubleClicked.connect(lambda _: self._insert_media())
         media_layout.addWidget(self.media_list)
         self.tabs.addTab(library, '媒体库')
+        self.master_plot = chart('主输出实时波形', '时间', 's', '幅度', legend=True)
+        self.master_plot.setYRange(-1.05, 1.05, padding=0)
+        self.master_left = curve(self.master_plot, BLUE, '左声道', live=True)
+        self.master_right = curve(self.master_plot, CYAN, '右声道', live=True)
+        self.master_tab = self.tabs.addTab(self.master_plot, '主输出波形')
+        self.tabs.currentChanged.connect(self._show_master_wave)
 
         self.message = status_label('空格播放 · Ctrl+滚轮缩放 · Shift+拖动标尺设置循环区间')
         layout.addWidget(self.message)
@@ -782,8 +794,27 @@ class StudioPage(QWidget):
         if self.tabs.currentIndex() == 0:
             for track, strip in self.strips.items():
                 strip.level(sound.meters.get(track, 0))
+        elif self.tabs.currentIndex() == self.master_tab:
+            self._show_master_wave()
         if sound.underruns:
             self.message.setText(f'声卡报告 {sound.underruns} 次缓冲欠载或输入溢出。')
+
+    def _show_master_wave(self, *_):
+        if self.tabs.currentIndex() != self.master_tab:
+            return
+        history = self.transport.output_history
+        record = history, history.sequence, self.project.rate
+        if record == self.master_sequence:
+            return
+        available = history.snapshot()
+        if available is not None:
+            if self.master_sequence is None or self.master_sequence[2] != self.project.rate:
+                self.master_plot.setXRange(-1023 / self.project.rate, 0, padding=0)
+            samples = available[-1024:]
+            time = (np.arange(len(samples)) - len(samples) + 1) / self.project.rate
+            self.master_left.setData(time, samples[:, 0])
+            self.master_right.setData(time, samples[:, 1])
+            self.master_sequence = record
 
     def _read_midi(self):
         if self.midi and self.midi_capture:
@@ -945,19 +976,37 @@ class StudioPage(QWidget):
                     clips.append(('audio', Clip(path.stem, start, len(pool.assets[asset]), asset=asset)))
             return clips
 
-        def insert(clips):
-            project = self.project
-            for index, (kind, clip) in enumerate(clips):
-                track = next((item for item in project.tracks if item.id == destination and item.kind == kind), None)
-                if track is None or index > 0:
-                    track = Track(clip.name, kind)
-                    project = replace(project, tracks=(*project.tracks, track))
-                project = project.replacing(track.with_clips((*track.clips, clip)))
-                self.selected_track, self.selected_clip = track.id, clip.id
-            self._submit(project)
-            self.message.setText(f'已导入 {len(clips)} 个片段。')
+        self._do(read, lambda clips: self._insert_clips(clips, destination), '正在导入和建立波形缩略图…')
 
-        self._do(read, insert, '正在导入和建立波形缩略图…')
+    def _insert_formula(self):
+        rate = self.project.rate
+        dialog = FormulaDialog(self.formula_text, rate=rate, frequency=440, amplitude=.35,
+                               seconds=1, parent=self, editable_parameters=True)
+        if not dialog.exec():
+            return
+        self.formula_text = dialog.text
+        parameters = dialog.formula, rate, dialog.frequency, dialog.amplitude, dialog.seconds
+        pool, start, destination = self.pool, self.transport.position, self.selected_track
+
+        def render():
+            samples = formula_audio(*parameters)
+            asset = pool.add_samples(samples)
+            pool.preview(asset)
+            return [('audio', Clip('XeLaTeX 波形', start, len(samples), asset=asset))]
+
+        self._do(render, lambda clips: self._insert_clips(clips, destination), '正在生成公式波形…')
+
+    def _insert_clips(self, clips, destination):
+        project = self.project
+        for index, (kind, clip) in enumerate(clips):
+            track = next((item for item in project.tracks if item.id == destination and item.kind == kind), None)
+            if track is None or index > 0:
+                track = Track(clip.name, kind)
+                project = replace(project, tracks=(*project.tracks, track))
+            project = project.replacing(track.with_clips((*track.clips, clip)))
+            self.selected_track, self.selected_clip = track.id, clip.id
+        self._submit(project)
+        self.message.setText(f'已导入 {len(clips)} 个片段。')
 
     def _midi_export(self):
         path, _ = QFileDialog.getSaveFileName(self, '导出 MIDI', f'{self.project.title}.mid', 'MIDI (*.mid)')

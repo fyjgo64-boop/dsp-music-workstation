@@ -9,8 +9,10 @@ from PySide6.QtWidgets import (
 import pyqtgraph as pg
 
 from .dsp import spectrum
+from .formula import EXAMPLE, Formula
+from .formula_dialog import FormulaDialog
 from .motion import MotionButton
-from .scope import RATE, STRIDES, WAVES, ScopeSettings, ScopeStream
+from .scope import ARB_POINTS, FORMULA_WAVE, RATE, STRIDES, WAVES, ScopeSettings, ScopeStream
 from .scope_trigger import Sweep, Trigger, TriggerKind
 from .uart import ports
 from .ui import ACCENT, CYAN, GOLD, chart, curve, decimal, integer, page_layout, panel, status_label, toolbar
@@ -87,8 +89,13 @@ class ScopePage(QWidget):
         super().__init__(parent)
         self.endpoint = endpoint
         self.stream = None
+        self.closing = None
+        self.start_default = True
         self.last_frame = None
+        self.plot_span = None
         self.trigger_config = Trigger()
+        self.formula_text = EXAMPLE
+        self.formula = Formula(EXAMPLE)
         self.clock = QTimer(self, interval=33)
         self.clock.timeout.connect(self._refresh)
 
@@ -133,6 +140,9 @@ class ScopePage(QWidget):
                               ('占空比', self.duty), ('低通截止', self.cutoff)):
             generator.addRow(name, control)
         control_layout.addLayout(generator)
+        self.formula_button = MotionButton('编辑 XeLaTeX 公式…')
+        self.formula_button.clicked.connect(self._formula_dialog)
+        control_layout.addWidget(self.formula_button)
         self.enabled = MotionButton('信号输出')
         self.enabled.setCheckable(True)
         self.enabled.setChecked(True)
@@ -171,16 +181,16 @@ class ScopePage(QWidget):
         workspace.addLayout(graphs, stretch=1)
         self.scope_plot = chart('示波器', '时间', 's', '幅度', legend=True)
         self.scope_plot.setYRange(-1.05, 1.05, padding=0)
-        self.raw = curve(self.scope_plot, ACCENT, 'CH A · 发生器')
-        self.filtered = curve(self.scope_plot, CYAN, 'CH B · 低通')
+        self.raw = curve(self.scope_plot, ACCENT, 'CH A · 发生器', live=True)
+        self.filtered = curve(self.scope_plot, CYAN, 'CH B · 低通', live=True)
         self.trigger_marker = pg.InfiniteLine(0, angle=90, pen=pg.mkPen(GOLD, width=1.2), label='T')
         self.scope_plot.addItem(self.trigger_marker, ignoreBounds=True)
         self.trigger_marker.hide()
         graphs.addWidget(self.scope_plot, stretch=3)
         self.spectrum_plot = chart('频谱 · Hann', '频率', 'Hz', '幅度', 'dBFS')
         self.spectrum_plot.setYRange(-105, 3, padding=0)
-        self.raw_fft = curve(self.spectrum_plot, ACCENT)
-        self.filtered_fft = curve(self.spectrum_plot, CYAN)
+        self.raw_fft = curve(self.spectrum_plot, ACCENT, live=True)
+        self.filtered_fft = curve(self.spectrum_plot, CYAN, live=True)
         graphs.addWidget(self.spectrum_plot, stretch=2)
         self.measurements = status_label()
         graphs.addWidget(self.measurements)
@@ -212,22 +222,30 @@ class ScopePage(QWidget):
         physical = self.backend.currentData() == 'fpga'
         self.port.setVisible(physical)
         self.scan.setVisible(physical)
+        self.formula_button.setToolTip('在板上循环输出公式定义的一个周期' if physical else
+                                       '随采样时钟连续计算公式')
 
     def board_mode(self):
+        self.start_default = False
+        if self.backend.currentData() == 'fpga' and self.stream is not None:
+            return
         if self.stream is not None:
             self.close_stream()
         self._scan()
         self.backend.setCurrentIndex(self.backend.findData('fpga'))
 
     def settings(self):
-        return ScopeSettings(self.waveform.currentIndex(), self.frequency.value(), self.amplitude.value(),
+        shape = self.waveform.currentIndex()
+        return ScopeSettings(shape, self.frequency.value(), self.amplitude.value(),
                              self.offset.value(), self.duty.value() / 100, self.cutoff.value(),
                              self.enabled.isChecked(), self.acquire.isChecked(),
-                             self.timebase.currentData(), self.trigger_config)
+                             self.timebase.currentData(), self.trigger_config,
+                             self.formula if shape == FORMULA_WAVE else None)
 
     @Slot()
     def _update_settings(self):
         self.duty.setEnabled(self.waveform.currentIndex() == 1)
+        self.formula_button.setVisible(self.waveform.currentIndex() == FORMULA_WAVE)
         config = self.trigger_config
         source = 'CH A' if config.source == 0 else 'CH B'
         self.trigger_label.setText(f'{SWEEPS[config.sweep]} · {source} · {KINDS[config.kind]}' if config.sweep != Sweep.FREE
@@ -257,11 +275,23 @@ class ScopePage(QWidget):
             self.trigger_config = dialog.config
             self._update_settings()
 
+    def _formula_dialog(self):
+        dialog = FormulaDialog(self.formula_text, rate=RATE, frequency=self.frequency.value(),
+                               amplitude=self.amplitude.value(), parent=self,
+                               period_points=ARB_POINTS if self.backend.currentData() == 'fpga' else None)
+        if dialog.exec():
+            self.formula_text, self.formula = dialog.text, dialog.formula
+            self._update_settings()
+
     def _toggle(self):
         if self.stream is not None:
             self.close_stream()
             return
+        if self.closing is not None:
+            return
+        self.start_default = False
         self.last_frame = None
+        self.plot_span = None
         self.export.setEnabled(False)
         for line in (self.raw, self.filtered, self.raw_fft, self.filtered_fft):
             line.clear()
@@ -278,11 +308,12 @@ class ScopePage(QWidget):
     def close_stream(self):
         if self.stream is not None:
             self.stream.stop.set()
-            # Allow one serial read to finish before the port is offered again.
-            if self.backend.currentData() == 'fpga':
-                self.stream.thread.join(timeout=0.15)
+            if self.backend.currentData() == 'fpga' and self.stream.thread.is_alive():
+                self.closing = self.stream
+                self.connect.setEnabled(False)
             self.stream = None
-        self.clock.stop()
+        if self.closing is None:
+            self.clock.stop()
         self.backend.setEnabled(True)
         self.port.setEnabled(True)
         self.scan.setEnabled(True)
@@ -291,12 +322,20 @@ class ScopePage(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        if self.stream is not None:
-            self._refresh()
+        if self.start_default:
+            QTimer.singleShot(0, self._start_default)
+
+    def _start_default(self):
+        if self.isVisible() and self.start_default and self.backend.currentData() == 'cpp':
+            self._toggle()
 
     @Slot()
     def _refresh(self):
         if self.stream is None:
+            if self.closing is not None and not self.closing.thread.is_alive():
+                self.closing = None
+                self.connect.setEnabled(True)
+                self.clock.stop()
             return
         if self.stream.error:
             error = self.stream.error
@@ -304,7 +343,9 @@ class ScopePage(QWidget):
             self.device_status.setText(error)
             return
         frame = self.stream.frame
-        if frame is None or not self.isVisible() or frame is self.last_frame:
+        if not self.isVisible():
+            return
+        if frame is None or frame is self.last_frame:
             if self.stream.ready and frame is None and self.acquire.isChecked():
                 self.device_status.setText('等待触发' if self.trigger_config.sweep != Sweep.FREE else '正在采集')
             return
@@ -329,14 +370,19 @@ class ScopePage(QWidget):
 
     def _plot_frame(self, frame):
         offset = frame.trigger_index if frame.trigger_index is not None else 0
-        time = (np.arange(len(frame.samples)) - offset) / frame.sample_rate
+        count, rate = len(frame.samples), frame.sample_rate
+        span = (count, rate, offset)
+        if self.plot_span != span:
+            self.plot_span = span
+            self.time_values = (np.arange(count) - offset) / rate
+            self.scope_plot.setXRange(self.time_values[0], self.time_values[-1], padding=0)
+            self.spectrum_plot.setXRange(0, rate / 2, padding=0)
         self.trigger_marker.setVisible(frame.aligned)
-        self.raw.setData(time, frame.samples[:, 0])
-        self.filtered.setData(time, frame.samples[:, 1])
-        frequencies, raw_db = spectrum(frame.samples[:, 0], frame.sample_rate)
-        _, filtered_db = spectrum(frame.samples[:, 1], frame.sample_rate)
-        self.raw_fft.setData(frequencies, raw_db)
-        self.filtered_fft.setData(frequencies, filtered_db)
+        self.raw.setData(self.time_values, frame.samples[:, 0])
+        self.filtered.setData(self.time_values, frame.samples[:, 1])
+        frequencies, levels = spectrum(frame.samples, rate, per_channel=True)
+        self.raw_fft.setData(frequencies, levels[:, 0])
+        self.filtered_fft.setData(frequencies, levels[:, 1])
         peak_to_peak = np.ptp(frame.samples, axis=0)
         rms = np.sqrt(np.mean(frame.samples ** 2, axis=0))
         self.measurements.setText(f'CH A　峰峰值 {peak_to_peak[0]:.3f}　RMS {rms[0]:.3f}   '

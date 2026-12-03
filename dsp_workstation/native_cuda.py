@@ -24,6 +24,9 @@ def library():
     dll.dsp_cuda_scope_close.restype = None
     dll.dsp_cuda_scope.argtypes = [c_void_p, c_void_p, c_int, c_int, *([c_double] * 7)]
     dll.dsp_cuda_scope.restype = c_int
+    if hasattr(dll, 'dsp_cuda_scope_filter'):
+        dll.dsp_cuda_scope_filter.argtypes = [c_void_p, c_void_p, c_void_p, c_int, c_double, c_double]
+        dll.dsp_cuda_scope_filter.restype = c_int
     return dll
 
 
@@ -70,4 +73,18 @@ class CudaScope:
             raise ValueError('实时 CUDA 数据块应为 1 至 4096 样点')
         output = np.empty((count, 2))
         _checked(self.dll, self.dll.dsp_cuda_scope(self.handle, output.ctypes.data, count, waveform, *parameters))
+        return output
+
+    def filter(self, samples, alpha, state):
+        if self.handle is None:
+            raise RuntimeError('CUDA 实时会话尚未打开')
+        process = getattr(self.dll, 'dsp_cuda_scope_filter', None)
+        if process is None:
+            raise RuntimeError('当前 CUDA 库需重新构建才能使用公式波形')
+        samples = np.ascontiguousarray(samples, dtype=np.float64)
+        if samples.ndim != 1 or not 1 <= len(samples) <= 4096:
+            raise ValueError('实时 CUDA 数据块应为 1 至 4096 样点')
+        output = np.empty((len(samples), 2))
+        _checked(self.dll, process(self.handle, output.ctypes.data, samples.ctypes.data,
+                                   len(samples), alpha, state))
         return output

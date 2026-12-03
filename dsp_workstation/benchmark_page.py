@@ -1,16 +1,18 @@
 from dataclasses import dataclass
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget,
 )
 
-from .backends import benchmark_case, load_matlab_file, matlab_request, native_status, run_benchmark
-from .dsp import preview_waveform
+from .backends import BENCHMARK_RATE, benchmark_case, load_matlab_file, matlab_request, native_status, run_benchmark
+from .formula import EXAMPLE, Formula
+from .formula_dialog import FormulaDialog
 from .matlab_ssh import MatlabEndpoint
 from .motion import MotionButton
 from .ui import CYAN, MUTED, JobRunner, chart, curve, decimal, integer, page_layout, panel, status_label, toolbar
@@ -88,6 +90,15 @@ class Comparison:
     shape: tuple[int, int]
     reference: np.ndarray
     result: object
+    error: float
+    matched: bool
+
+    @classmethod
+    def check(cls, key, case, result):
+        reference = case.reference
+        error = float(np.max(np.abs(reference - result.y)))
+        matched = np.allclose(reference, result.y, rtol=1e-10, atol=1e-11)
+        return cls(key, case.fs, case.x.shape, reference, result, error, matched)
 
 
 class BenchmarkPage(QWidget):
@@ -95,6 +106,11 @@ class BenchmarkPage(QWidget):
         super().__init__()
         self.config_path = Path(config_path)
         self.endpoint = None
+        self.playing = None
+        self.formula_text = EXAMPLE
+        self.formula_parameters = Formula(EXAMPLE), 440, .8
+        self.clock = QTimer(self, interval=40)
+        self.clock.timeout.connect(self._play_frame)
         self.jobs = JobRunner(self)
         self.jobs.succeeded.connect(self._completed)
         self.jobs.failed.connect(self._failed)
@@ -110,11 +126,14 @@ class BenchmarkPage(QWidget):
         self.seconds = decimal(0.1, 10, 10, step=0.5, suffix=" s")
         self.order = integer(2, 4096, 1024, step=2)
         self.repeats = integer(1, 12, 3)
+        self.source = QComboBox()
+        self.source.addItems(('预置信号', 'XeLaTeX 公式'))
         for label, widget in (("后端", self.backends), ("信号时长", self.seconds),
                               ("FIR 阶数", self.order), ("重复", self.repeats)):
             controls.addWidget(QLabel(label))
             controls.addWidget(widget)
         controls.addStretch()
+        controls.addWidget(self.source)
         self.run_button = MotionButton("运行对比", primary=True)
         self.run_button.clicked.connect(self._run)
         controls.addWidget(self.run_button)
@@ -127,7 +146,9 @@ class BenchmarkPage(QWidget):
         self.export_button.clicked.connect(self._export)
         self.import_button = MotionButton("导入 MAT 结果")
         self.import_button.clicked.connect(self._import)
-        for button in (self.config_button, self.export_button, self.import_button):
+        self.formula_button = MotionButton('编辑 XeLaTeX 公式…')
+        self.formula_button.clicked.connect(self._formula_dialog)
+        for button in (self.config_button, self.export_button, self.import_button, self.formula_button):
             remote.addWidget(button)
         self.connection = status_label()
         remote.addWidget(self.connection, stretch=1)
@@ -154,15 +175,16 @@ class BenchmarkPage(QWidget):
         layout.addWidget(results)
         self._reset_results()
 
-        plot = chart("通道 1 · FIR 输出对照", "时间", "s", "振幅", legend=True)
-        self.reference_line = curve(plot, MUTED, "SciPy 参考", dashed=True)
-        self.result_line = curve(plot, CYAN, "所选后端")
-        layout.addWidget(plot, stretch=1)
+        self.plot = chart("通道 1 · FIR 输出实时回放", "时间", "s", "振幅", legend=True)
+        self.reference_line = curve(self.plot, MUTED, "SciPy 参考", dashed=True, live=True)
+        self.result_line = curve(self.plot, CYAN, "所选后端", live=True)
+        layout.addWidget(self.plot, stretch=1)
         self.status = status_label()
         self.status.setText("C++ 扩展已加载。" if native_status() else "C++ 扩展需先构建。")
         layout.addWidget(self.status)
         for field in (self.seconds, self.order, self.repeats):
             field.valueChanged.connect(self._reset_results)
+        self.source.currentIndexChanged.connect(self._reset_results)
         self._load_configuration()
 
     def _load_configuration(self):
@@ -191,6 +213,8 @@ class BenchmarkPage(QWidget):
         self._connection_label()
 
     def _reset_results(self, *_):
+        self.playing = None
+        self.clock.stop()
         for row, (name, _) in enumerate(BACKENDS):
             for column, value in enumerate((name, "—", "—", "—", "—", "待运行")):
                 self._set_cell(row, column, value)
@@ -202,7 +226,20 @@ class BenchmarkPage(QWidget):
         if self.order.value() % 2:
             self.status.setText("请设置偶数阶 FIR。")
             return None
-        return self.seconds.value(), self.order.value()
+        formula = self.formula_parameters if self.source.currentIndex() == 1 else ()
+        return self.seconds.value(), self.order.value(), *formula
+
+    def _formula_dialog(self):
+        _, frequency, amplitude = self.formula_parameters
+        dialog = FormulaDialog(self.formula_text, rate=BENCHMARK_RATE, frequency=frequency,
+                               amplitude=amplitude, parent=self, editable_parameters=True)
+        if dialog.exec():
+            self.formula_text = dialog.text
+            self.formula_parameters = dialog.formula, dialog.frequency, dialog.amplitude
+            if self.source.currentIndex() == 1:
+                self._reset_results()
+            else:
+                self.source.setCurrentIndex(1)
 
     def _run(self):
         settings = self._case_settings()
@@ -216,7 +253,7 @@ class BenchmarkPage(QWidget):
         def compare():
             case = benchmark_case(*settings)
             result = run_benchmark(case, key, count, endpoint=endpoint)
-            return Comparison(key, case.fs, case.x.shape, case.reference, result)
+            return Comparison.check(key, case, result)
 
         self.status.setText(f"正在运行 {self.backends.currentText()}，共 {count} 次…")
         self.jobs.start(compare)
@@ -244,15 +281,14 @@ class BenchmarkPage(QWidget):
         if filename:
             def compare():
                 case = benchmark_case(*settings)
-                return Comparison("matlab", case.fs, case.x.shape, case.reference,
-                                  load_matlab_file(filename, case))
+                return Comparison.check("matlab", case, load_matlab_file(filename, case))
 
             self.status.setText("正在检查 MAT 结果与请求编号…")
             self.jobs.start(compare)
 
     def _controls_enabled(self, busy):
         for widget in (self.backends, self.seconds, self.order, self.repeats, self.run_button,
-                       self.config_button, self.export_button, self.import_button):
+                       self.config_button, self.export_button, self.import_button, self.source, self.formula_button):
             widget.setEnabled(not busy)
 
     def _set_cell(self, row, column, value):
@@ -265,22 +301,42 @@ class BenchmarkPage(QWidget):
     def _completed(self, checked):
         row = [backend for _, backend in BACKENDS].index(checked.key)
         result = checked.result
-        error = float(np.max(np.abs(checked.reference - result.y)))
-        matched = np.allclose(checked.reference, result.y, rtol=1e-10, atol=1e-11)
         elapsed = "—" if result.elapsed_ms is None else f"{result.elapsed_ms:.3f}"
         result_values = (f"{result.device} · {result.algorithm}", f"{result.median_ms:.3f}",
-                         elapsed, f"{error:.3g}", "一致" if matched else "偏差超出容差")
+                         elapsed, f"{checked.error:.3g}", "一致" if checked.matched else "偏差超出容差")
         for column, value in enumerate(result_values, 1):
             self._set_cell(row, column, value)
         self.table.selectRow(row)
-        shown = min(len(result.y), round(checked.sample_rate * 0.04))
-        self.reference_line.setData(*preview_waveform(checked.reference[:shown], checked.sample_rate))
-        self.result_line.setData(*preview_waveform(result.y[:shown], checked.sample_rate))
+        self.playing = checked
+        self.replay_start = perf_counter()
+        self.replay_indices = np.arange(min(len(result.y), 1024))
+        self.time_values = (self.replay_indices - len(self.replay_indices) + 1) / checked.sample_rate
+        self.plot.setXRange(self.time_values[0], 0, padding=0)
+        if self.isVisible():
+            self.clock.start()
         self.status.setText(
             f"{checked.shape[0]:,} 样本 × {checked.shape[1]} 声道，{checked.sample_rate:,} Hz。"
             f"纯计算取 {len(result.compute_ms)} 次中位数，"
             "总耗时含启动、批次处理及相应的数据传输。"
         )
+
+    def _play_frame(self):
+        checked = self.playing
+        if checked is None:
+            return
+        frame = int((perf_counter() - self.replay_start) * checked.sample_rate)
+        indices = (self.replay_indices + frame) % checked.shape[0]
+        self.reference_line.setData(self.time_values, checked.reference[indices, 0])
+        self.result_line.setData(self.time_values, checked.result.y[indices, 0])
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self.playing is not None:
+            self.clock.start()
+
+    def hideEvent(self, event):
+        self.clock.stop()
+        super().hideEvent(event)
 
     def _failed(self, error):
         self.status.setText(f"对比失败。{error}")

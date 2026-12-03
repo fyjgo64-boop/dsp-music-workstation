@@ -33,6 +33,9 @@ class FirChecks(TestCase):
         player.render(out)
         np.testing.assert_allclose(out[:len(audio)], audio, atol=1e-7)
         np.testing.assert_array_equal(out[len(audio):], 0)
+        monitored = player.monitor.snapshot()
+        np.testing.assert_array_equal(monitored[:, :2], audio)
+        np.testing.assert_array_equal(monitored[:, 2:], out[:len(audio)])
 
     def test_zero_padding_and_longer_observation(self):
         fs = 8_000

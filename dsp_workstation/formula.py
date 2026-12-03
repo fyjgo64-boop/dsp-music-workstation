@@ -4,6 +4,9 @@ import re
 import numpy as np
 
 
+EXAMPLE = r'x(t)=A\sin(2\pi f t)+\frac{A}{3}\sin(6\pi f t)'
+
+
 FUNCTIONS = {
     'sin': np.sin, 'cos': np.cos, 'tan': np.tan, 'sinh': np.sinh, 'cosh': np.cosh,
     'tanh': np.tanh, 'arcsin': np.arcsin, 'arccos': np.arccos, 'arctan': np.arctan,
@@ -170,7 +173,7 @@ class Formula:
             if text.startswith(start) and text.endswith(end):
                 text = text[len(start):-len(end)].strip()
                 break
-        text = re.sub(r'^\s*[xy]\s*\(t\)\s*=', '', text)
+        text = re.sub(r'^\s*[xy]\s*(?:\(\s*[tn]\s*\)|\[\s*n\s*\])\s*=', '', text)
         self.pieces = ()
         if text.startswith(r'\begin{cases}') and text.endswith(r'\end{cases}'):
             content = text[len(r'\begin{cases}'):-len(r'\end{cases}')]
@@ -190,8 +193,18 @@ class Formula:
         else:
             self.pieces = ((_Parser(text).parse(), None),)
 
-    def samples(self, time, *, rate, frequency, amplitude):
-        symbols = {'t': time, 'n': time * rate, 'fs': rate, 'A': amplitude, 'f': frequency,
+    def sample_range(self, start, count, *, rate, frequency, amplitude):
+        indices = np.arange(start, start + count, dtype=np.float64)
+        return self.samples(indices / rate, rate=rate, frequency=frequency,
+                            amplitude=amplitude, indices=indices)
+
+    def period(self, count, *, rate, frequency, amplitude):
+        time = np.arange(count, dtype=np.float64) / (count * frequency)
+        return self.samples(time, rate=rate, frequency=frequency, amplitude=amplitude)
+
+    def samples(self, time, *, rate, frequency, amplitude, indices=None):
+        symbols = {'t': time, 'n': time * rate if indices is None else indices,
+                   'fs': rate, 'A': amplitude, 'f': frequency,
                    'pi': np.pi, 'e': np.e, 'omega': 2 * np.pi * frequency}
         with np.errstate(all='ignore'):
             result = np.zeros_like(time, dtype=np.float64)

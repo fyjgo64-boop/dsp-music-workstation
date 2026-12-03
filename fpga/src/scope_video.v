@@ -30,7 +30,7 @@ module scope_video_view(
     input wire [9:0] y,
     input wire [31:0] sample,
     input wire captured, aligned, running, enabled,
-    input wire [1:0] shape,
+    input wire [2:0] shape,
     input wire [19:0] frequency_bcd,
     input wire [8:0] trigger_column,
     output wire [8:0] display_column,
@@ -83,7 +83,7 @@ module scope_video_view(
     wire [2:0] digit_index = frequency_x[6:4];
     wire [10:0] shape_x = sx - 11'd192;
     wire [63:0] shape_text = shape == 1 ? "SQUARE  " : shape == 2 ? "TRIANGLE" :
-                             shape == 3 ? "SAWTOOTH" : "SINE    ";
+                             shape == 3 ? "SAWTOOTH" : shape == 4 ? "FORMULA " : "SINE    ";
     wire [31:0] status_text = !running ? "HOLD" : aligned ? "TRIG" : "SCAN";
 
     always @* begin

@@ -6,15 +6,22 @@ module tb_scope;
     always #10 clk = ~clk;
     always #7 pixel_clk = ~pixel_clk;
     wire [255:0] settings;
-    wire changed;
-    scope_config #(UART_BIT) config_rx(clk, rst_n, incoming, settings, changed);
+    wire changed, formula_bank, formula_write;
+    wire [10:0] formula_address;
+    wire [9:0] formula_phase;
+    wire [15:0] formula_value, formula_sample;
+    scope_config #(UART_BIT) config_rx(clk, rst_n, incoming, settings, changed,
+                formula_bank, formula_write, formula_address, formula_value);
+    scope_ram #(11, 16) formula_memory(clk, formula_write, formula_address, formula_value,
+                                      clk, {formula_bank, formula_phase}, formula_sample);
+    wire [2:0] shape = settings[12] ? 3'd4 : {1'b0, settings[9:8]};
     wire [19:0] frequency;
     scope_frequency_readout readout(clk, rst_n, changed, settings[47:16], frequency);
     wire valid;
     wire signed [15:0] raw, filtered;
-    scope_generator #(28) dds(clk, rst_n, settings[47:16], settings[9:8], settings[10],
+    scope_generator #(28) dds(clk, rst_n, settings[47:16], shape, settings[10],
                              settings[63:48], settings[79:64], settings[95:80], settings[111:96],
-                             valid, raw, filtered);
+                             formula_sample, formula_phase, valid, raw, filtered);
     wire bank, captured, triggered, busy, read_bank, write_enable, outgoing, event_in, single_done;
     wire [9:0] write_address;
     wire [8:0] telemetry_column;
@@ -33,7 +40,7 @@ module tb_scope;
                           stride, captured_start, captured_trigger, capture_id);
     scope_ram uart_memory(clk, write_enable, write_address, write_sample,
                           clk, {read_bank, telemetry_column}, telemetry_sample);
-    scope_report #(UART_BIT, 95000) report_tx(clk, rst_n, bank, captured, triggered, 1'b1, single_done,
+    scope_report #(UART_BIT, 95000) report_tx(clk, rst_n, bank, captured, triggered, 1'b1, single_done, settings[12],
                           settings[7:0], stride, capture_id, captured_start, captured_trigger, busy, read_bank, telemetry_column,
                           telemetry_sample, outgoing);
     wire [7:0] uart_byte;
@@ -51,10 +58,12 @@ module tb_scope;
                            pixel_clk, {display_bank, display_address}, display_sample);
     scope_video_timing scan(pixel_clk, rst_n, x, y, de, hs, vs, blank);
     scope_video_view screen(pixel_clk, rst_n, de, hs, vs, x, y, display_sample,
-                           display_valid, triggered, settings[11] && !single_done, settings[10], settings[9:8], frequency, captured_trigger,
+                           display_valid, triggered, settings[11] && !single_done, settings[10], shape, frequency, captured_trigger,
                            display_column, pixel_de, pixel_hs, pixel_vs, rgb);
 
     reg [7:0] commands [0:71];
+    reg [255:0] formula_config;
+    reg saw_high, saw_low;
     integer trace_file, screen_file, i, frame = 0, pixels = 0, commits = 0;
     integer trace_bottom = 0, lower_visible = 0;
     integer scan_x = 0, scan_y = 0;
@@ -107,6 +116,45 @@ module tb_scope;
         end
     endtask
 
+    `include "crc16.vh"
+    task send_config;
+        input [255:0] data;
+        reg [15:0] check;
+        integer slot;
+        begin
+            send(8'ha9);
+            send(8'h53);
+            check = 16'hffff;
+            for (slot = 0; slot < 32; slot = slot + 1) begin
+                send(data[slot*8 +: 8]);
+                check = crc16(check, data[slot*8 +: 8]);
+            end
+            send(check[7:0]);
+            send(check[15:8]);
+        end
+    endtask
+
+    task send_formula;
+        input [7:0] sequence_id;
+        input corrupt;
+        reg [15:0] check, point;
+        integer slot;
+        begin
+            send(8'ha9);
+            send(8'h57);
+            send(sequence_id);
+            check = crc16(16'hffff, sequence_id);
+            for (slot = 0; slot < 1024; slot = slot + 1) begin
+                point = corrupt ? 16'd0 : slot < 512 ? 16'd8192 : -16'sd4096;
+                send(point[7:0]);
+                send(point[15:8]);
+                check = crc16(crc16(check, point[7:0]), point[15:8]);
+            end
+            send(check[7:0]);
+            send(check[15:8] ^ {8{corrupt}});
+        end
+    endtask
+
     initial begin
         $readmemh("scope_config.hex", commands);
         trace_file = $fopen("scope_trace.bin", "wb");
@@ -126,6 +174,33 @@ module tb_scope;
         $fclose(trace_file);
         wait (finished_video);
         if (capture_id != 1) $fatal(1, "Single sweep published more than one record");
+        formula_config = settings;
+        formula_config[15:8] = 8'h34;
+        formula_config[79:64] = 16'd5000;
+        send_formula(8'd91, 0);
+        formula_config[7:0] = 8'd90;
+        send_config(formula_config);
+        if (commits != 1 || formula_bank) $fatal(1, "Accepted a mismatched formula transaction");
+        formula_config[7:0] = 8'd91;
+        send_config(formula_config);
+        if (commits != 2 || !formula_bank || !settings[12]) $fatal(1, "Formula bank did not activate");
+        saw_high = 0;
+        saw_low = 0;
+        repeat (172) begin
+            @(posedge valid);
+            if (raw == 16'sd8192) saw_high = 1;
+            if (raw == -16'sd4096) saw_low = 1;
+        end
+        if (!saw_high || !saw_low) $fatal(1, "Formula samples did not reach the DDS output unchanged");
+        send_formula(8'd92, 1);
+        formula_config[7:0] = 8'd92;
+        send_config(formula_config);
+        if (commits != 2 || !formula_bank) $fatal(1, "Accepted an invalid formula checksum");
+        repeat (12) begin
+            @(posedge valid);
+            if (raw != 16'sd8192 && raw != -16'sd4096) $fatal(1, "Invalid upload changed the live signal");
+        end
+        $display("SCOPE_FORMULA_PASS points=1024 sequence=91");
         $display("SCOPE_RTL_PASS captures=%0d trigger=%0d pixels=%0d", capture_id, captured_trigger, pixels);
         $finish;
     end

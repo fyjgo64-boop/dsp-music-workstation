@@ -3,11 +3,14 @@ from dataclasses import replace
 import unittest
 
 import numpy as np
+from scipy.signal import lfilter
 
+from dsp_workstation.dsp import lowpass
 from dsp_workstation.formula import Formula
-from dsp_workstation.scope import Capture, Generator, RATE, ScopeSettings, reference_block
+from dsp_workstation.lab_page import LabSettings, observe
+from dsp_workstation.scope import ARB_POINTS, FORMULA_WAVE, Capture, Generator, RATE, ScopeSettings, reference_block
 from dsp_workstation.scope_trigger import Sweep, Trigger, TriggerDetector, TriggerKind
-from dsp_workstation.scope_uart import CONFIG, REPORT, SETTINGS, TRACE, TraceDecoder, configure_frame
+from dsp_workstation.scope_uart import CONFIG, FORMULA, REPORT, SETTINGS, TRACE, TraceDecoder, configure_frame, formula_frame
 
 
 class FormulaChecks(unittest.TestCase):
@@ -34,6 +37,30 @@ class ScopeChecks(unittest.TestCase):
         blocks = Generator(reference_block)
         combined = np.concatenate((blocks.step(settings, 123), blocks.step(settings, 289)))
         np.testing.assert_allclose(combined, Generator(reference_block).step(settings, 412), atol=1e-13)
+
+    def test_formula_time_and_filter_state_continue_between_blocks(self):
+        formula = Formula(r'x[n]=\begin{cases}\frac{n}{1000} & n < 257 \\ -0.2 & \text{otherwise}\end{cases}')
+        settings = ScopeSettings(waveform=FORMULA_WAVE, formula=formula)
+        generator = Generator(reference_block)
+        trace = np.concatenate((generator.step(settings, 177), generator.step(settings, 143)))
+        np.testing.assert_allclose(trace, Generator(reference_block).step(settings, 320), atol=1e-13)
+        self.assertAlmostEqual(trace[256, 0], .256)
+        self.assertAlmostEqual(trace[257, 0], -.2)
+        self.assertNotEqual(trace[257, 0], trace[257, 1])
+        other = replace(settings, formula=Formula(r'\frac{n}{1000}'))
+        self.assertEqual(generator.step(other, 1)[0, 0], 0)
+
+    def test_formula_table_transport_contains_quantized_period_and_offset(self):
+        settings = ScopeSettings(waveform=FORMULA_WAVE, formula=Formula(r'A\sin(2\pi f t)'),
+                                 frequency=1000, amplitude=.8, offset=.1)
+        packet = formula_frame(71, settings)
+        self.assertEqual(packet[:3], FORMULA + bytes((71,)))
+        self.assertEqual(crc_hqx(packet[2:-2], 0xffff), int.from_bytes(packet[-2:], 'little'))
+        data = np.frombuffer(packet[3:-2], '<i2')
+        self.assertEqual(len(data), ARB_POINTS)
+        np.testing.assert_array_equal(data[::ARB_POINTS // 4], np.rint(np.array([.1, .9, .1, -.7]) * 32767))
+        configure = configure_frame(71, settings, commit_formula=True)
+        self.assertEqual(SETTINGS.unpack(configure[2:-2])[1], 0x3c)
 
     def test_schmitt_trigger_ignores_noise_and_pulse_crosses_blocks(self):
         edge = TriggerDetector(Trigger(hysteresis=.10), RATE)
@@ -90,6 +117,21 @@ class ScopeChecks(unittest.TestCase):
         decoded, = decoder.feed(record[111:])
         self.assertEqual(decoded[:5], (17, 15, 423, 2, 256))
         np.testing.assert_array_equal(decoded[-1].ravel(), np.arange(256))
+
+
+class LabChecks(unittest.TestCase):
+    def test_live_window_includes_the_continuous_fir_history(self):
+        settings = LabSettings(8000, (), Formula(r'A\sin(2\pi f t)'), 431, .65, 32, 128, 1300, 64, 'hamming')
+        full = settings.formula.sample_range(0, 977, rate=settings.rate, frequency=431, amplitude=.65)
+        coefficients = lowpass(settings.rate, settings.cutoff, settings.order, settings.window)
+        filtered = lfilter(coefficients, [1.0], full)
+        for end in (30, 383, 977):
+            with self.subTest(end=end):
+                (raw, output), _, _, count, long_count = observe(settings, end)
+                np.testing.assert_allclose(raw[1], full[end-count:end], atol=1e-14)
+                np.testing.assert_allclose(output[1], filtered[end-count:end], atol=1e-14)
+                self.assertEqual(raw[0][-1], 0)
+                self.assertEqual(long_count, min(end, settings.fft_points))
 
 
 if __name__ == '__main__':

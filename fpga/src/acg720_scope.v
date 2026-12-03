@@ -42,10 +42,16 @@ module acg720_scope(
     assign led = locked;
 
     wire [255:0] settings;
-    wire changed;
-    scope_config parameters(clk, rst_n, uart_rx_pin, settings, changed);
+    wire changed, formula_bank, formula_write;
+    wire [10:0] formula_address;
+    wire [15:0] formula_value, formula_sample;
+    wire [9:0] formula_phase;
+    scope_config parameters(clk, rst_n, uart_rx_pin, settings, changed,
+                            formula_bank, formula_write, formula_address, formula_value);
+    scope_ram #(11, 16) formula_memory(clk, formula_write, formula_address, formula_value,
+                                       clk, {formula_bank, formula_phase}, formula_sample);
     wire [7:0] sequence_id = settings[7:0];
-    wire [1:0] shape = settings[9:8];
+    wire [2:0] shape = settings[12] ? 3'd4 : {1'b0, settings[9:8]};
     wire enabled = settings[10];
     wire running = settings[11];
     wire [1:0] sweep = settings[236:235];
@@ -57,7 +63,7 @@ module acg720_scope(
     wire signed [15:0] raw, filtered;
     scope_generator generator(clk, rst_n, phase_step, shape, enabled, settings[63:48],
                               settings[79:64], settings[95:80], settings[111:96],
-                              sample_valid, raw, filtered);
+                              formula_sample, formula_phase, sample_valid, raw, filtered);
     wire bank, captured, triggered, report_busy, report_bank, write_enable, single_done, event_in;
     wire [9:0] write_address;
     wire [31:0] write_sample;
@@ -69,7 +75,7 @@ module acg720_scope(
                                 settings[167:152], settings[183:168], settings[199:184], event_in);
     reg hpd_meta, hpd;
     reg bank_ack_meta, bank_ack;
-    reg [45:0] video_meta, video_sync, displayed;
+    reg [46:0] video_meta, video_sync, displayed;
     wire blank_start;
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -90,8 +96,8 @@ module acg720_scope(
             video_sync <= 0;
             displayed <= 0;
         end else begin
-            video_meta <= {single_done, captured, trigger_column, captured_start,
-                           frequency_bcd, shape, enabled, running, triggered, bank};
+            video_meta <= {shape[2], single_done, captured, trigger_column, captured_start,
+                           frequency_bcd, shape[1:0], enabled, running, triggered, bank};
             video_sync <= video_meta;
             // Keep the same bank for a complete frame. Capture owns the other
             // bank only after both this acknowledgement and UART allow reuse.
@@ -111,7 +117,7 @@ module acg720_scope(
                            pclk, {displayed[0], display_address}, display_sample);
     scope_ram report_memory(clk, write_enable, write_address, write_sample,
                             clk, {report_bank, report_column}, report_sample);
-    scope_report telemetry(clk, rst_n, bank, captured, triggered, hpd, single_done, sequence_id,
+    scope_report telemetry(clk, rst_n, bank, captured, triggered, hpd, single_done, settings[12], sequence_id,
                            captured_stride, capture_id, captured_start, trigger_column, report_busy, report_bank, report_column,
                            report_sample, uart_tx_pin);
 
@@ -121,7 +127,8 @@ module acg720_scope(
     wire [23:0] rgb;
     scope_video_timing timing(pclk, pixel_ready, x, y, active, hs, vs, blank_start);
     scope_video_view screen(pclk, pixel_ready, active, hs, vs, x, y, display_sample,
-                            displayed[44], displayed[1], displayed[2] && !displayed[45], displayed[3], displayed[5:4],
+                            displayed[44], displayed[1], displayed[2] && !displayed[45], displayed[3],
+                            {displayed[46], displayed[5:4]},
                             displayed[25:6], displayed[43:35], display_column, video_de, video_hs, video_vs, rgb);
     wire [9:0] blue, green, red;
     scope_tmds_encode blue_encoder(pclk, pixel_ready, video_de, rgb[7:0], {video_vs, video_hs}, blue);

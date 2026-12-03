@@ -34,7 +34,7 @@ def lowpass(sample_rate, cutoff, order, window):
     return signal.firwin(order + 1, cutoff, window=window, fs=sample_rate)
 
 
-def spectrum(samples, sample_rate, fft_size=None):
+def spectrum(samples, sample_rate, fft_size=None, *, per_channel=False):
     data = channels(samples)
     n = len(data)
     fft_size = n if fft_size is None else int(fft_size)
@@ -45,7 +45,7 @@ def spectrum(samples, sample_rate, fft_size=None):
     amplitude[0] *= 0.5
     if fft_size % 2 == 0:
         amplitude[-1] *= 0.5
-    magnitude = np.sqrt(np.mean(amplitude ** 2, axis=1))
+    magnitude = amplitude if per_channel else np.sqrt(np.mean(amplitude ** 2, axis=1))
     return np.fft.rfftfreq(fft_size, 1 / sample_rate), magnitude_db(magnitude)
 
 

@@ -45,11 +45,17 @@ class Case:
         return digest.hexdigest()
 
 
-def benchmark_case(seconds=10, order=1024):
-    fs = 48000
+BENCHMARK_RATE = 48000
+
+
+def benchmark_case(seconds=10, order=1024, formula=None, frequency=440, amplitude=.8):
+    fs = BENCHMARK_RATE
     count = int(seconds * fs)
-    _, left = tones((100, 1000, 8000), fs, count)
-    _, right = tones((130, 1650, 6700), fs, count)
+    if formula is None:
+        _, left = tones((100, 1000, 8000), fs, count)
+        _, right = tones((130, 1650, 6700), fs, count)
+    else:
+        left = right = formula.sample_range(0, count, rate=fs, frequency=frequency, amplitude=amplitude)
     return Case(np.column_stack((left, right)), lowpass(fs, 2500, order, 'hamming'), fs)
 
 

@@ -6,14 +6,17 @@ from time import perf_counter
 import numpy as np
 from scipy.signal import lfilter
 
+from .formula import Formula
 from .scope_trigger import Sweep, Trigger, TriggerDetector
 
 
 RATE = 50_000
 BLOCK = 1024
 COLUMNS = 512
+ARB_POINTS = 1024
 STRIDES = (1, 2, 4, 8, 16, 32, 64)
-WAVES = ('正弦', '方波', '三角', '锯齿')
+WAVES = ('正弦', '方波', '三角', '锯齿', 'XeLaTeX 公式')
+FORMULA_WAVE = len(WAVES) - 1
 
 
 @dataclass(frozen=True)
@@ -28,13 +31,16 @@ class ScopeSettings:
     running: bool = True
     stride: int = 2
     trigger: Trigger = Trigger()
+    formula: Formula | None = None
 
     def __post_init__(self):
-        if (self.waveform not in range(4) or not 1 <= self.frequency <= 10_000 or
+        if (self.waveform not in range(len(WAVES)) or not 1 <= self.frequency <= 10_000 or
                 not 0 <= self.amplitude <= 1 or not -1 <= self.offset <= 1 or
                 not 0.01 <= self.duty <= 0.99 or not 1 <= self.cutoff <= 24_999 or
                 self.stride not in STRIDES or not isinstance(self.trigger, Trigger)):
             raise ValueError('波形发生器或示波器参数超出范围')
+        if self.waveform == FORMULA_WAVE and not isinstance(self.formula, Formula):
+            raise ValueError('请选择或输入一个 XeLaTeX 公式')
 
     @property
     def alpha(self):
@@ -65,22 +71,45 @@ def reference_block(count, waveform, increment, amplitude, offset, duty, alpha, 
     else:
         raw = 2 * cycle - 1
     raw = np.clip(raw * amplitude + offset, -1, 1)
+    return reference_filter(raw, alpha, state)
+
+
+def reference_filter(raw, alpha, state):
     filtered, _ = lfilter([alpha], [1, alpha - 1], raw, zi=[(1 - alpha) * state])
     return np.column_stack((raw, filtered))
 
 
 class Generator:
-    def __init__(self, compute):
+    def __init__(self, compute, filter_samples=reference_filter):
         self.compute = compute
+        self.filter_samples = filter_samples
         self.phase = 0.0
         self.state = 0.0
+        self.formula = None
+        self.sample_index = 0
 
     def step(self, settings, count=BLOCK):
         increment = settings.frequency / RATE
-        amplitude = settings.amplitude if settings.enabled else 0
-        offset = settings.offset if settings.enabled else 0
-        samples = self.compute(count, settings.waveform, increment, amplitude, offset,
-                               settings.duty, settings.alpha, self.phase, self.state)
+        formula = settings.formula if settings.waveform == FORMULA_WAVE else None
+        if formula is not self.formula:
+            self.formula = formula
+            self.sample_index = 0
+        if formula is None:
+            amplitude = settings.amplitude if settings.enabled else 0
+            offset = settings.offset if settings.enabled else 0
+            samples = self.compute(count, settings.waveform, increment, amplitude, offset,
+                                   settings.duty, settings.alpha, self.phase, self.state)
+        else:
+            if self.filter_samples is None:
+                raise RuntimeError('当前 C++ 扩展需重新构建才能使用公式波形')
+            raw = np.zeros(count)
+            if settings.enabled:
+                raw = formula.sample_range(self.sample_index, count, rate=RATE,
+                                           frequency=settings.frequency, amplitude=settings.amplitude)
+                np.add(raw, settings.offset, out=raw)
+                np.clip(raw, -1, 1, out=raw)
+            samples = self.filter_samples(raw, settings.alpha, self.state)
+            self.sample_index += count
         self.phase = (self.phase + count * increment) % 1
         self.state = float(samples[-1, 1])
         return samples
@@ -186,21 +215,21 @@ class ScopeStream:
             if backend == 'matlab':
                 from .scope_ssh import MatlabScope
                 with MatlabScope(endpoint, self.stop) as device:
-                    self._timed_blocks(Generator(device.compute))
+                    self._timed_blocks(Generator(device.compute, device.filter))
                 return
             if backend == 'cuda':
                 from .native_cuda import CudaScope
                 with CudaScope() as device:
-                    self._timed_blocks(Generator(device.compute))
+                    self._timed_blocks(Generator(device.compute, device.filter))
                 return
             elif backend == 'cpp':
                 from . import _fir_native
-                compute = _fir_native.scope_block
+                generator = Generator(_fir_native.scope_block, getattr(_fir_native, 'scope_filter', None))
             elif backend == 'simulator':
-                compute = reference_block
+                generator = Generator(reference_block)
             else:
                 raise ValueError('无效的实时仪器后端')
-            self._timed_blocks(Generator(compute))
+            self._timed_blocks(generator)
         except Exception as error:
             if not self.stop.is_set():
                 self.error = str(error) or type(error).__name__

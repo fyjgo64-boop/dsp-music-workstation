@@ -63,8 +63,27 @@ py::array_t<double> scope_block(int count, int waveform, double increment, doubl
     return out;
 }
 
+py::array_t<double> scope_filter(const DoubleArray& samples, double alpha, double state) {
+    if (samples.ndim() != 1 || samples.shape(0) == 0) {
+        throw py::value_error("Scope samples must be a nonempty 1-D vector.");
+    }
+    const py::ssize_t count = samples.shape(0);
+    auto out = py::array_t<double>({count, py::ssize_t{2}});
+    const double* input = samples.data();
+    double* output = out.mutable_data();
+    py::gil_scoped_release unlocked;
+    for (py::ssize_t sample = 0; sample < count; ++sample) {
+        const double raw = input[sample];
+        state += alpha * (raw - state);
+        output[2 * sample] = raw;
+        output[2 * sample + 1] = state;
+    }
+    return out;
+}
+
 PYBIND11_MODULE(_fir_native, module) {
     module.doc() = "Native causal FIR with zero initial state";
     module.def("fir", &fir, py::arg("samples"), py::arg("coefficients"));
     module.def("scope_block", &scope_block);
+    module.def("scope_filter", &scope_filter);
 }

@@ -5,11 +5,12 @@ from time import monotonic
 import numpy as np
 import serial
 
-from .scope import COLUMNS, RATE, ScopeFrame
+from .scope import ARB_POINTS, COLUMNS, FORMULA_WAVE, RATE, ScopeFrame
 from .uart import BAUD_RATE
 
 
 CONFIG = b'\xA9\x53'
+FORMULA = b'\xA9\x57'
 TRACE = b'\x53\xA9'
 SETTINGS = Struct('<BBIhhHHBhhHHHHHBH')
 REPORT = Struct('<BBHBH')
@@ -18,8 +19,11 @@ TELEMETRY_DECIMATION = 4
 REPORT_SIZE = 2 + REPORT.size + OBSERVATIONS * 4 + 2
 
 
-def configure_frame(sequence, settings):
-    flags = settings.waveform | int(settings.enabled) << 2 | int(settings.running) << 3
+def configure_frame(sequence, settings, *, commit_formula=False):
+    formula = settings.waveform == FORMULA_WAVE
+    shape = 0 if formula else settings.waveform
+    flags = (shape | int(settings.enabled) << 2 | int(settings.running) << 3
+             | int(formula) << 4 | int(formula and commit_formula) << 5)
     trigger = settings.trigger
     trigger_flags = int(trigger.kind) | int(trigger.sweep) << 3 | trigger.source << 5
 
@@ -34,6 +38,15 @@ def configure_frame(sequence, settings):
                          ticks(trigger.pulse_max_ms), ticks(trigger.holdoff_ms), trigger.pre_columns(COLUMNS),
                          trigger_flags, trigger.arm)
     return CONFIG + body + crc_hqx(body, 0xFFFF).to_bytes(2, 'little')
+
+
+def formula_frame(sequence, settings):
+    samples = settings.formula.period(ARB_POINTS, rate=RATE, frequency=settings.frequency,
+                                      amplitude=settings.amplitude)
+    np.add(samples, settings.offset, out=samples)
+    np.clip(samples, -1, 1, out=samples)
+    body = bytes((sequence,)) + np.rint(samples * 32767).astype('<i2').tobytes()
+    return FORMULA + body + crc_hqx(body, 0xFFFF).to_bytes(2, 'little')
 
 
 class TraceDecoder:
@@ -71,6 +84,8 @@ class HardwareScope:
         self.sequence = 0
         self.settings = None
         self.frame = None
+        self.formula_key = None
+        self.last_capture = None
 
     def __enter__(self):
         return self
@@ -79,9 +94,15 @@ class HardwareScope:
         self.serial.close()
 
     def read(self, settings, stop):
+        formula = settings.waveform == FORMULA_WAVE
+        key = (settings.formula, settings.frequency, settings.amplitude, settings.offset) if formula else None
         if settings != self.settings:
             self.sequence = (self.sequence + 1) & 255
-            packet = configure_frame(self.sequence, settings)
+            upload = formula and key != self.formula_key
+            packet = formula_frame(self.sequence, settings) if upload else b''
+            packet += configure_frame(self.sequence, settings, commit_formula=upload)
+            self.serial.reset_input_buffer()
+            self.decoder.data.clear()
             if self.serial.write(packet) != len(packet):
                 raise OSError('ACG720 配置帧发送不完整')
             self.settings = settings
@@ -89,9 +110,13 @@ class HardwareScope:
         while not stop.is_set() and monotonic() < deadline:
             chunk = self.serial.read(min(1024, max(1, self.serial.in_waiting)))
             for acknowledgment, flags, capture, stride, trigger_column, samples in self.decoder.feed(chunk):
-                if acknowledgment != self.sequence:
+                if acknowledgment != self.sequence or bool(flags & 16) != formula:
                     continue
-                if flags & 1:
+                if formula:
+                    self.formula_key = key
+                signature = (capture, flags)
+                if flags & 1 and signature != self.last_capture:
+                    self.last_capture = signature
                     aligned = bool(flags & 2)
                     self.frame = ScopeFrame(samples.astype(np.float32) / 32767,
                                             RATE / (stride * TELEMETRY_DECIMATION), capture,
@@ -100,5 +125,7 @@ class HardwareScope:
                                             single_done=bool(flags & 8))
                 return self.frame
         if not stop.is_set():
+            if formula:
+                raise TimeoutError('ACG720 未确认公式波表，请核对 J2 和支持公式的 SRAM 固件')
             raise TimeoutError('ACG720 实时帧超时，请核对 J2 串口和新版 SRAM 固件')
         return self.frame

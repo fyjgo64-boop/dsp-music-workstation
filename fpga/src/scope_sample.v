@@ -1,10 +1,12 @@
 module scope_generator #(parameter SAMPLE_DIVIDE = 1000)(
     input wire clk, rst_n,
     input wire [31:0] increment,
-    input wire [1:0] shape,
+    input wire [2:0] shape,
     input wire enabled,
     input wire signed [15:0] amplitude, offset,
     input wire [15:0] duty, alpha,
+    input wire signed [15:0] formula_value,
+    output wire [9:0] formula_phase,
     output reg valid,
     output reg signed [15:0] raw, filtered
 );
@@ -16,6 +18,8 @@ module scope_generator #(parameter SAMPLE_DIVIDE = 1000)(
     reg signed [31:0] filter_state;
     reg signed [32:0] delta;
     reg signed [49:0] correction;
+    reg formula_sample;
+    assign formula_phase = phase[31:22];
     wire [15:0] saw = {~phase[31], phase[30:16]};
     wire [15:0] triangle = phase[31] ? {phase[30], ~phase[29:15]} :
                                                    {~phase[30], phase[29:15]};
@@ -32,26 +36,31 @@ module scope_generator #(parameter SAMPLE_DIVIDE = 1000)(
             filtered <= 0;
             valid <= 0;
             filter_state <= 0;
+            formula_sample <= 0;
         end else begin
             valid <= 0;
             if (timer == SAMPLE_DIVIDE - 1) begin
                 timer <= 0;
                 phase <= phase + increment;
+                formula_sample <= shape == 4;
                 case (shape)
                     1: wave <= phase[31:16] < duty ? 16'sd32767 : -16'sd32767;
                     2: wave <= $signed(triangle);
                     3: wave <= $signed(saw);
+                    4: wave <= formula_value;
                     default: wave <= phase[31] ? -positive_sine : positive_sine;
                 endcase
                 stage <= 1;
             end else timer <= timer + 1'b1;
             case (stage)
                 1: begin
-                    scaled <= enabled ? wave * amplitude : 0;
+                    if (!enabled) scaled <= 0;
+                    else if (formula_sample) scaled <= {wave[15], wave, 15'b0};
+                    else scaled <= wave * amplitude;
                     stage <= 2;
                 end
                 2: begin
-                    raw <= clip((scaled >>> 15) + (enabled ? $signed(offset) : 32'sd0));
+                    raw <= clip((scaled >>> 15) + (enabled && !formula_sample ? $signed(offset) : 32'sd0));
                     stage <= 3;
                 end
                 3: begin
@@ -187,15 +196,15 @@ module scope_capture(
     end
 endmodule
 
-module scope_ram(
+module scope_ram #(parameter ADDRESS_BITS = 10, DATA_BITS = 32)(
     input wire write_clk, enable,
-    input wire [9:0] write_address,
-    input wire [31:0] data,
+    input wire [ADDRESS_BITS-1:0] write_address,
+    input wire [DATA_BITS-1:0] data,
     input wire read_clk,
-    input wire [9:0] read_address,
-    output reg [31:0] result
+    input wire [ADDRESS_BITS-1:0] read_address,
+    output reg [DATA_BITS-1:0] result
 );
-    reg [31:0] memory [0:1023];
+    reg [DATA_BITS-1:0] memory [0:(1 << ADDRESS_BITS)-1];
     always @(posedge write_clk) if (enable) memory[write_address] <= data;
     always @(posedge read_clk) result <= memory[read_address];
 endmodule
