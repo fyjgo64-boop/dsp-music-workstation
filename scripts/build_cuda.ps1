@@ -10,7 +10,9 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 $nvcc = (Get-Command $Compiler -ErrorAction Stop).Source
 $staging = Join-Path ([IO.Path]::GetTempPath()) ('dsp-cuda-' + [Guid]::NewGuid().ToString('N'))
 [void](New-Item -Path $staging -ItemType Directory)
-Copy-Item -LiteralPath (Join-Path $projectRoot 'native\cuda_dsp.cu') -Destination $staging
+foreach ($file in 'cuda_dsp.cu', 'scope_phase.h') {
+    Copy-Item -LiteralPath (Join-Path $projectRoot "native\$file") -Destination $staging
+}
 $arguments = @('--shared', '--cudart', 'static', '--std=c++17', '--fmad=false', '-O3',
                '-gencode', 'arch=compute_75,code=sm_75', '-gencode', 'arch=compute_86,code=sm_86',
                '-gencode', 'arch=compute_89,code=[sm_89,compute_89]')

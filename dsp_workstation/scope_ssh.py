@@ -14,6 +14,16 @@ import numpy as np
 from .matlab_ssh import powershell_literal
 
 
+MATLAB_FIR_BLOCK = 16_384
+
+
+def validate_matlab_fir_shape(samples, coefficients):
+    if samples.ndim != 2 or samples.shape[0] == 0 or not 1 <= samples.shape[1] <= 8:
+        raise ValueError('MATLAB 实时 FIR 需要非空的 1 至 8 声道样本')
+    if coefficients.ndim != 1 or not 1 <= coefficients.size <= 4097:
+        raise ValueError('MATLAB 实时 FIR 需要 1 至 4097 个系数')
+
+
 class MatlabScope:
     def __init__(self, endpoint, stop):
         self.endpoint = endpoint
@@ -130,10 +140,20 @@ try {{
         return self._exchange(count, header + np.asarray(samples, dtype='<f8').tobytes())
 
     def fir(self, samples, coefficients):
+        samples, coefficients = np.asarray(samples), np.asarray(coefficients)
+        validate_matlab_fir_shape(samples, coefficients)
         frames, channels = samples.shape
+        if frames > MATLAB_FIR_BLOCK:
+            raise ValueError(f'MATLAB 实时 FIR 每块最多 {MATLAB_FIR_BLOCK} 个样本')
+        if np.iscomplexobj(samples) or np.iscomplexobj(coefficients):
+            raise ValueError('MATLAB 实时 FIR 样本和系数必须是实数')
+        samples = np.asarray(samples, dtype='<f8', order='C')
+        coefficients = np.asarray(coefficients, dtype='<f8', order='C')
+        if not np.isfinite(samples).all() or not np.isfinite(coefficients).all():
+            raise ValueError('MATLAB 实时 FIR 样本和系数必须是有限值')
         request = struct.pack('>9d', frames, 5, channels, len(coefficients), 0, 0, 0, 0, 0)
-        request += np.asarray(coefficients, dtype='<f8').tobytes()
-        request += np.asarray(samples, dtype='<f8').tobytes()
+        request += coefficients.tobytes()
+        request += samples.tobytes()
         return self._exchange(frames, request, channels)
 
     def _exchange(self, count, request, channels=2):

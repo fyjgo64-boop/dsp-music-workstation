@@ -60,12 +60,17 @@ while true
     if shape == 4
         raw = readSamples(inputChannel, n);
     else
-        cycle = mod(phase + (0:n-1) * increment, 1);
+        % Use the same integer phase as the Python and native generators.
+        period = uint64(50000000000000);
+        step = mod(uint64(floor(mod(increment, 1) * double(period) + 0.5)), period);
+        phaseTicks = uint64(floor(mod(phase, 1) * double(period) + 0.5));
+        ticks = mod(phaseTicks + uint64(0:n-1) .* step, period);
+        cycle = double(ticks) / double(period);
         switch shape
             case 0
                 wave = sin(2 * pi * cycle);
             case 1
-                wave = 2 * (cycle < duty) - 1;
+                wave = 2 * (ticks < uint64(floor(duty * double(period) + 0.5))) - 1;
             case 2
                 wave = 1 - 4 * abs(cycle - 0.5);
             otherwise

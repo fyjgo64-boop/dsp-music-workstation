@@ -30,7 +30,7 @@ def configure_frame(sequence, settings, *, commit_formula=False):
 
     body = SETTINGS.pack(sequence, flags, round(2 ** 32 * settings.frequency / RATE),
                          round(settings.amplitude * 32767), round(settings.offset * 32767),
-                         round(settings.duty * 65536), max(1, round(settings.alpha * 32767)),
+                         round(settings.duty * 65536), max(1, round(settings.alpha * 32768)),
                          settings.stride, round(trigger.level * 32767), round(trigger.upper * 32767),
                          round(trigger.hysteresis * 32767 / 2), ticks(trigger.pulse_min_ms),
                          ticks(trigger.pulse_max_ms), ticks(trigger.holdoff_ms), trigger.pre_columns(COLUMNS),

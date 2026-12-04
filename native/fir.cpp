@@ -4,6 +4,8 @@
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 
+#include "scope_phase.h"
+
 namespace py = pybind11;
 using DoubleArray = py::array_t<double, py::array::c_style | py::array::forcecast>;
 
@@ -42,23 +44,30 @@ py::array_t<double> fir(const DoubleArray& samples, const DoubleArray& coefficie
 
 py::array_t<double> scope_block(int count, int waveform, double increment, double amplitude,
                                double offset, double duty, double alpha, double phase, double state) {
+    if (count < 1 || !std::isfinite(increment) || !std::isfinite(phase) || !(duty >= 0 && duty <= 1)) {
+        throw py::value_error("Invalid scope block size, phase or duty cycle.");
+    }
+    const auto step = scope_phase::wrap_ticks(increment);
+    const auto duty_ticks = scope_phase::round_ticks(duty);
+    auto phase_ticks = scope_phase::wrap_ticks(phase);
     auto out = py::array_t<double>({count, 2});
     double* output = out.mutable_data();
     py::gil_scoped_release unlocked;
     for (int sample = 0; sample < count; ++sample) {
-        const double position = phase + sample * increment;
-        const double cycle = position - std::floor(position);
+        const double cycle = static_cast<double>(phase_ticks) / scope_phase::period;
         double raw;
         switch (waveform) {
-            case 1: raw = cycle < duty ? 1.0 : -1.0; break;
+            case 1: raw = phase_ticks < duty_ticks ? 1.0 : -1.0; break;
             case 2: raw = 1.0 - 4.0 * std::abs(cycle - 0.5); break;
             case 3: raw = 2.0 * cycle - 1.0; break;
             default: raw = std::sin(cycle * 6.283185307179586); break;
         }
         raw = std::clamp(raw * amplitude + offset, -1.0, 1.0);
         state += alpha * (raw - state);
-        output[2 * sample] = raw;
-        output[2 * sample + 1] = state;
+        *output++ = raw;
+        *output++ = state;
+        phase_ticks += step;
+        if (phase_ticks >= scope_phase::period) phase_ticks -= scope_phase::period;
     }
     return out;
 }

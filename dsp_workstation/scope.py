@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from math import expm1, pi
+from math import hypot, pi, sin
 from threading import Event, Thread
 from time import perf_counter
 
@@ -11,6 +11,9 @@ from .scope_trigger import Sweep, Trigger, TriggerDetector
 
 
 RATE = 50_000
+# One nanohertz per frequency step. Each backend can recover the integer phase
+# by rounding the fraction carried over its existing double interface.
+PHASE_PERIOD = RATE * 10**9
 BLOCK = 1024
 COLUMNS = 512
 ARB_POINTS = 1024
@@ -44,7 +47,8 @@ class ScopeSettings:
 
     @property
     def alpha(self):
-        return -expm1(-2 * pi * self.cutoff / RATE)
+        sine = sin(pi * self.cutoff / RATE)
+        return 2 * sine / (hypot(1, sine) + sine)
 
 
 @dataclass(frozen=True)
@@ -60,12 +64,17 @@ class ScopeFrame:
     single_done: bool = False
 
 
+def _phase_ticks(cycles):
+    return int((cycles % 1) * PHASE_PERIOD + .5) % PHASE_PERIOD
+
+
 def reference_block(count, waveform, increment, amplitude, offset, duty, alpha, phase, state):
-    cycle = (phase + np.arange(count) * increment) % 1
+    ticks = (_phase_ticks(phase) + np.arange(count) * _phase_ticks(increment)) % PHASE_PERIOD
+    cycle = ticks / PHASE_PERIOD
     if waveform == 0:
         raw = np.sin(2 * np.pi * cycle)
     elif waveform == 1:
-        raw = np.where(cycle < duty, 1.0, -1.0)
+        raw = np.where(ticks < int(duty * PHASE_PERIOD + .5), 1.0, -1.0)
     elif waveform == 2:
         raw = 1 - 4 * np.abs(cycle - 0.5)
     else:
@@ -83,13 +92,13 @@ class Generator:
     def __init__(self, compute, filter_samples=reference_filter):
         self.compute = compute
         self.filter_samples = filter_samples
-        self.phase = 0.0
+        self.phase_ticks = 0
         self.state = 0.0
         self.formula = None
         self.sample_index = 0
 
     def step(self, settings, count=BLOCK):
-        increment = settings.frequency / RATE
+        increment_ticks = _phase_ticks(settings.frequency / RATE)
         formula = settings.formula if settings.waveform == FORMULA_WAVE else None
         if formula is not self.formula:
             self.formula = formula
@@ -97,8 +106,8 @@ class Generator:
         if formula is None:
             amplitude = settings.amplitude if settings.enabled else 0
             offset = settings.offset if settings.enabled else 0
-            samples = self.compute(count, settings.waveform, increment, amplitude, offset,
-                                   settings.duty, settings.alpha, self.phase, self.state)
+            samples = self.compute(count, settings.waveform, increment_ticks / PHASE_PERIOD, amplitude, offset,
+                                   settings.duty, settings.alpha, self.phase_ticks / PHASE_PERIOD, self.state)
         else:
             if self.filter_samples is None:
                 raise RuntimeError('当前 C++ 扩展需重新构建才能使用公式波形')
@@ -110,7 +119,7 @@ class Generator:
                 np.clip(raw, -1, 1, out=raw)
             samples = self.filter_samples(raw, settings.alpha, self.state)
             self.sample_index += count
-        self.phase = (self.phase + count * increment) % 1
+        self.phase_ticks = (self.phase_ticks + count * increment_ticks) % PHASE_PERIOD
         self.state = float(samples[-1, 1])
         return samples
 

@@ -26,11 +26,14 @@ class ProcessingRoute:
         self.fpga_port = fpga_port
         self.stop = Event()
         self._lock = Lock()
+        self._cuda = None
         self._matlab = None
         self._fpga = None
         self._gain = None
 
     def fir(self, samples, coefficients):
+        if np.iscomplexobj(samples) or np.iscomplexobj(coefficients):
+            raise ValueError('FIR 样本和系数必须是实数')
         samples = np.asarray(samples, dtype=np.float64, order='C')
         if samples.ndim == 1:
             return self._fir(samples[:, None], coefficients)[:, 0]
@@ -44,8 +47,14 @@ class ProcessingRoute:
             from . import _fir_native
             return _fir_native.fir(samples, h)
         if self.kind == 'cuda':
-            from .native_cuda import fir
-            return fir(samples, h, 1)[0]
+            from .native_cuda import CudaFir
+            with self._lock:
+                if self.stop.is_set():
+                    raise RuntimeError('计算后端已关闭')
+                if self._cuda is None:
+                    self._cuda = CudaFir()
+                engine = self._cuda
+            return engine.process(samples, h)
         if self.kind == 'matlab-local':
             return self._matlab_fir(samples, h)
         if self.kind == 'fpga':
@@ -69,13 +78,18 @@ class ProcessingRoute:
         return samples * cached[1]
 
     def _matlab_fir(self, samples, h):
-        result = np.empty_like(samples)
+        from .scope_ssh import MATLAB_FIR_BLOCK, validate_matlab_fir_shape
+
+        validate_matlab_fir_shape(samples, h)
         overlap = len(h) - 1
-        step = 16384 - overlap
+        step = MATLAB_FIR_BLOCK - overlap
+        result = np.empty_like(samples)
         for start in range(0, len(samples), step):
             end = min(start + step, len(samples))
             history = min(start, overlap)
             with self._lock:
+                if self.stop.is_set():
+                    raise RuntimeError('计算后端已关闭')
                 if self._matlab is None:
                     from .matlab_local import LocalMatlabStream
                     self._matlab = LocalMatlabStream(self.matlab, self.stop).__enter__()
@@ -104,12 +118,16 @@ class ProcessingRoute:
 
         def finish():
             with self._lock:
+                if self._cuda is not None:
+                    self._cuda.close()
+                    self._cuda = None
                 if self._matlab is not None:
                     self._matlab.__exit__(None, None, None)
+                    self._matlab = None
                 if self._fpga is not None:
                     self._fpga.close()
 
         if wait:
             finish()
-        elif self.kind in ('matlab-local', 'fpga'):
+        elif self.kind in ('cuda', 'matlab-local', 'fpga'):
             Thread(target=finish, name=f'Close {self.kind}', daemon=False).start()

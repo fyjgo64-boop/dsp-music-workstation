@@ -1,14 +1,19 @@
 from binascii import crc_hqx
 from dataclasses import replace
+from threading import Event
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from scipy.signal import lfilter
 
+from dsp_workstation import native_cuda
 from dsp_workstation.dsp import lowpass
 from dsp_workstation.formula import Formula
 from dsp_workstation.lab_page import LabSettings, observe
-from dsp_workstation.scope import ARB_POINTS, FORMULA_WAVE, Capture, Generator, RATE, ScopeSettings, reference_block
+from dsp_workstation.processing import ProcessingRoute
+from dsp_workstation.scope import ARB_POINTS, BLOCK, FORMULA_WAVE, Capture, Generator, RATE, ScopeSettings, reference_block
+from dsp_workstation.scope_ssh import MATLAB_FIR_BLOCK, MatlabScope
 from dsp_workstation.scope_trigger import Sweep, Trigger, TriggerDetector, TriggerKind
 from dsp_workstation.scope_uart import CONFIG, FORMULA, REPORT, SETTINGS, TRACE, TraceDecoder, configure_frame, formula_frame
 
@@ -37,6 +42,31 @@ class ScopeChecks(unittest.TestCase):
         blocks = Generator(reference_block)
         combined = np.concatenate((blocks.step(settings, 123), blocks.step(settings, 289)))
         np.testing.assert_allclose(combined, Generator(reference_block).step(settings, 412), atol=1e-13)
+
+    def test_scope_edges_match_exact_phase_across_blocks(self):
+        for frequency in (1875, 682.915):
+            counts = (BLOCK, BLOCK, 23, 1860, 7)
+            exact = (np.arange(sum(counts)) * round(frequency * 1000)) % (RATE * 1000)
+            for waveform in (1, 3):
+                with self.subTest(frequency=frequency, waveform=waveform):
+                    settings = ScopeSettings(waveform=waveform, frequency=frequency)
+                    generator = Generator(reference_block)
+                    raw = np.concatenate([generator.step(settings, count)[:, 0] for count in counts])
+                    ideal = np.where(exact * 2 < RATE * 1000, 1., -1.) if waveform == 1 else (
+                        2 * exact / (RATE * 1000) - 1)
+                    np.testing.assert_allclose(raw, settings.amplitude * ideal, rtol=0, atol=1e-15)
+
+    def test_cutoff_is_half_power_in_software_and_uart(self):
+        def magnitude(alpha, frequency):
+            sine = np.sin(np.pi * frequency / RATE)
+            return alpha / np.sqrt(alpha**2 + 4 * (1 - alpha) * sine**2)
+
+        for frequency in (1, 1800, 10000, 19000, 24999):
+            with self.subTest(frequency=frequency):
+                settings = ScopeSettings(cutoff=frequency)
+                self.assertAlmostEqual(magnitude(settings.alpha, frequency), 1 / np.sqrt(2), places=12)
+                alpha_q15 = SETTINGS.unpack(configure_frame(0, settings)[2:-2])[6]
+                self.assertLessEqual(abs(alpha_q15 / 32768 - settings.alpha), .5 / 32768)
 
     def test_formula_time_and_filter_state_continue_between_blocks(self):
         formula = Formula(r'x[n]=\begin{cases}\frac{n}{1000} & n < 257 \\ -0.2 & \text{otherwise}\end{cases}')
@@ -117,6 +147,48 @@ class ScopeChecks(unittest.TestCase):
         decoded, = decoder.feed(record[111:])
         self.assertEqual(decoded[:5], (17, 15, 423, 2, 256))
         np.testing.assert_array_equal(decoded[-1].ravel(), np.arange(256))
+
+
+class FirInputChecks(unittest.TestCase):
+    def test_cuda_inputs_use_aligned_contiguous_double_buffers(self):
+        samples = np.arange(24, dtype=np.float32).reshape(4, 6).T[::2]
+        coefficients = np.array([.2, -.3, .4, -.1], dtype='>f4')[::2]
+        converted = native_cuda._fir_inputs(samples, coefficients)
+        for result, original in zip(converted, (samples, coefficients)):
+            self.assertEqual(result.dtype, np.float64)
+            self.assertTrue(result.flags.c_contiguous)
+            self.assertTrue(result.flags.aligned)
+            np.testing.assert_array_equal(result, original)
+
+    def test_cuda_rejects_invalid_arguments_before_loading_dll(self):
+        samples = np.ones((5, 2))
+        coefficients = np.ones(2)
+        invalid = ((samples[:, 0], coefficients, 1),
+                   (samples, coefficients[None, :], 1),
+                   (samples, [1j], 1),
+                   (samples, [np.nan], 1),
+                   (samples, coefficients, 0))
+        with patch.object(native_cuda, 'library') as library:
+            for x, h, repeats in invalid:
+                with self.assertRaises(ValueError):
+                    native_cuda.fir(x, h, repeats)
+            library.assert_not_called()
+
+    def test_matlab_route_rejects_oversized_fir_without_opening_session(self):
+        route = ProcessingRoute('matlab-local')
+        for taps in (0, 4098, 16385, 16386):
+            with self.subTest(taps=taps), self.assertRaisesRegex(ValueError, '1 至 4097'):
+                route.fir(np.ones((7, 2)), np.ones(taps))
+        with self.assertRaisesRegex(ValueError, '1 至 8'):
+            route.fir(np.ones((7, 9)), np.ones(1))
+        self.assertIsNone(route._matlab)
+
+    def test_matlab_stream_rejects_invalid_blocks_before_sending(self):
+        stream = MatlabScope(None, Event())
+        with self.assertRaisesRegex(ValueError, '每块最多'):
+            stream.fir(np.ones((MATLAB_FIR_BLOCK + 1, 2)), np.ones(1))
+        with self.assertRaisesRegex(ValueError, '有限值'):
+            stream.fir(np.ones((7, 2)), [np.inf])
 
 
 class LabChecks(unittest.TestCase):
