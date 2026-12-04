@@ -97,17 +97,14 @@ def draw_glyph(painter, glyph, rect, color):
 
 
 class BrandMark(QWidget):
-    def __init__(self):
+    def __init__(self, icon):
         super().__init__()
+        self.icon = icon
         self.setFixedSize(36, 36)
 
     def paintEvent(self, event):
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(ACCENT))
-        painter.drawRoundedRect(QRectF(self.rect()), 10, 10)
-        draw_glyph(painter, "lab", QRectF(8, 8, 20, 20), "#ffffff")
+        self.icon.paint(painter, self.rect())
 
 
 class MotionButton(QPushButton):

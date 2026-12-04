@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QFont, QKeySequence, QShortcut
+from PySide6.QtGui import QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QScrollArea, QVBoxLayout, QWidget,
@@ -27,6 +27,9 @@ from .studio_page import StudioPage
 from .ui import STYLESHEET
 
 
+WORKSTATION_ICON = Path(__file__).with_name("assets") / "workstation.ico"
+
+
 def default_config_path():
     configured = os.environ.get("DSP_MATLAB_SSH_CONFIG")
     if configured:
@@ -39,6 +42,7 @@ class Workstation(QMainWindow):
     def __init__(self, config_path=None, backend=None):
         super().__init__()
         self.setWindowTitle("DSP 音乐工作站")
+        self.setWindowIcon(QIcon(str(WORKSTATION_ICON)))
         self.resize(1440, 870)
         self.setMinimumSize(1000, 680)
         self._settings = QSettings("DSPWorkstation", "Desktop")
@@ -74,7 +78,7 @@ class Workstation(QMainWindow):
         navigation.setSpacing(10)
         brand_row = QHBoxLayout()
         brand_row.setSpacing(8)
-        brand_row.addWidget(BrandMark())
+        brand_row.addWidget(BrandMark(self.windowIcon()))
         brand = QLabel("DSP 音乐工作站")
         brand.setObjectName("appName")
         brand_row.addWidget(brand, stretch=1)

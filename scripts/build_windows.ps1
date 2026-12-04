@@ -12,8 +12,10 @@ $artifacts = Join-Path $projectRoot '.build\bundle'
 [void][IO.Directory]::CreateDirectory($artifacts)
 $entry = Join-Path $projectRoot 'main.py'
 $dist = Join-Path $projectRoot 'dist'
+$appIcon = Join-Path $projectRoot 'dsp_workstation\assets\workstation.ico'
 $arguments = @('--noconfirm', '--onedir', '--windowed', '--name', 'DSPWorkstation',
                '--distpath', $dist, '--workpath', $artifacts, '--specpath', $artifacts,
+               '--icon', $appIcon, '--add-data', "$appIcon;dsp_workstation/assets",
                '--hidden-import', 'dsp_workstation._fir_native',
                '--collect-all', '_sounddevice_data', '--collect-all', '_soundfile_data',
                '--exclude-module', 'PyQt5', '--exclude-module', 'PyQt6',
